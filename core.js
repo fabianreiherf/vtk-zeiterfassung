@@ -1,7 +1,7 @@
 // VTK-Zeiterfassung: gemeinsame Daten und Hilfen.
 // TESTVERSION: Die Daten liegen nur im Browser dieses Geräts (localStorage, Dateien in IndexedDB).
 // Später ersetzt der Server auf dem Terminal-PC den Block "Speicher"; die Ansichten bleiben gleich.
-const VERSION = "0.2";
+const VERSION = "0.3";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const KEY = "vtk-zeit-demo-1";
 const MIN = 60000;
@@ -35,7 +35,7 @@ function demoData() {
     employees: [["a", "Anna B.", "1111", "0000000001"], ["b", "Ben M.", "2222", "0000000002"], ["c", "Clara T.", "3333", "0000000003"], ["d", "David K.", "4444", "0000000004"], ["e", "Eva S.", "5555", "0000000005"], ["f", "Felix R.", "6666", "0000000006"]]
       .map(([id, name, code, chip]) => ({ id, name, code, chip, active: true })),
     projects: [
-      { id: "p1", name: "Firmenfeier Halle 3", type: "Veranstaltung", note: "Anlieferung über Tor 2.", status: "open", tasks: t1, files: [
+      { id: "p1", name: "Firmenfeier Halle 3", type: "Veranstaltung", note: "Anlieferung über Tor 2.", status: "open", tasks: t1, chat: [{ id: uid(), emp: "c", name: "Clara T.", at: at(1, 15, 40), text: "Eine Kiste mit Stromkabeln steht noch im Regal hinten rechts. Bitte beim Laden mitnehmen." }], files: [
         { id: "f1", name: "Lieferschein.pdf", mime: "application/pdf", url: "demo/lieferschein.pdf" },
         { id: "f2", name: "Aufbauplan.jpg", mime: "image/jpeg", url: "demo/aufbauplan.jpg" }] },
       { id: "p2", name: "Lager aufräumen", type: "Arbeit", note: "", status: "open", tasks: [], files: [] },
@@ -133,7 +133,11 @@ const act = {
 
 // ---------- Oberfläche ----------
 let render = () => {};
-const refresh = () => render();
+// Neu zeichnen, ohne eine angefangene Notiz oder den Cursor zu verlieren
+function refresh() {
+  const a = document.activeElement, on = a?.id === "note", x = on && a.selectionStart; render();
+  if (on) { const n = $("#note"); if (n) { n.focus({ preventScroll: true }); n.setSelectionRange(x, x); } }
+}
 addEventListener("storage", e => { if (e.key === KEY || e.key === null) refresh(); });
 addEventListener("pageshow", e => { if (e.persisted) refresh(); });
 const live = (s, l) => `<span data-live="${l.map(x => x.id).join(" ")}">${dur(sum(l))}</span>`;
@@ -168,6 +172,18 @@ const checks = (s, e, p) => { const st = stateOf(s, e, p.id); return `<section c
 function onCheck(ev, e) {
   const i = ev.target.dataset?.task; if (!i) return; pick.set[ev.target.checked ? "add" : "delete"](i);
   const b = $("[data-do=retask]"); if (b) b.hidden = same([...pick.set], curTasks(store.get(), e, pick.p));
+}
+// Notizen zum Projekt: who = Mitarbeiter-ID oder null für den Admin
+let draft = "";
+const noteCount = p => { const n = (p.chat || []).length; return n ? ` · ${n} ${n === 1 ? "Notiz" : "Notizen"}` : ""; };
+const chat = (p, who) => `<section class="stack chat"><h2>Notizen zum Projekt</h2>${(p.chat || []).length ? `<ul>${p.chat.map(n => `<li class="${(n.emp ?? null) === who ? "own" : ""}"><div class="nh"><b>${esc(n.name)}</b><span class="mut">${dayName(n.at)} ${hm(n.at)} Uhr</span>${who === null || n.emp === who ? `<button class="lnk" data-delnote="${n.id}">Löschen</button>` : ""}</div><p>${esc(n.text)}</p></li>`).join("")}</ul>` : '<p class="mut">Noch keine Notizen. Schreib hier, worauf andere achten sollen.</p>'}<label>Neue Notiz<textarea id="note" rows="2" maxlength="1000">${esc(draft)}</textarea></label><button class="btn pri" data-note>Notiz speichern</button></section>`;
+addEventListener("input", e => { if (e.target.id === "note") draft = e.target.value; });
+async function onNote(b, id, who) {
+  if ("note" in b.dataset) {
+    const text = draft.trim(); if (!text) { toast("Bitte erst eine Notiz eingeben.", true); $("#note")?.focus(); return; }
+    draft = ""; store.change(s => { (proj(s, id).chat ||= []).push({ id: uid(), emp: who, name: who ? emp(s, who).name : "Admin", at: Date.now(), text }); }); toast("Notiz gespeichert");
+  }
+  if (b.dataset.delnote) { const n = (proj(store.get(), id).chat || []).find(n => n.id === b.dataset.delnote); if (n && await ask("Notiz löschen?", n.text, [["yes", "Löschen", "st"]]) === "yes") store.change(s => { const p = proj(s, id); p.chat = p.chat.filter(x => x.id !== n.id); }); }
 }
 async function begin(e, p) {
   const s = store.get(), r = running(s, e), P = proj(s, p), ids = tasksOf(P).map(t => t.id); let how = "pause", done = [];

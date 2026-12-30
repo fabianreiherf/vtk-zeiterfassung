@@ -2,7 +2,7 @@
 
 Zeiterfassung auf Projekte und Arbeiten für Veranstaltungstechnik Koch.
 
-**Stand: Testversion 0.2.** Alle Daten sind Beispiele und liegen nur im Browser des jeweiligen Geräts.
+**Stand: Testversion 0.3.** Alle Daten sind Beispiele und liegen nur im Browser des jeweiligen Geräts.
 Echte Namen, Zeiten, Codes und Dateien gehören nie in dieses öffentliche Repository.
 
 | Seite | Zweck |

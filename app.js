@@ -2,7 +2,7 @@
 const root = $("#root"), MEKEY = "vtk-zeit-ich";
 let me = null, tab = "home", cur = null; try { me = localStorage.getItem(MEKEY); } catch (x) {}
 const setMe = v => { me = v; try { v ? localStorage.setItem(MEKEY, v) : localStorage.removeItem(MEKEY); } catch (x) {} };
-const go = (t, c = null) => { tab = t; cur = c; pick.p = null; render(); scrollTo(0, 0); };
+const go = (t, c = null) => { tab = t; cur = c; pick.p = null; draft = ""; render(); scrollTo(0, 0); };
 render = () => {
   const s = store.get(), who = me && emp(s, me);
   if (!who || !who.active) {
@@ -15,9 +15,9 @@ render = () => {
     h = (r ? `<section class="card clock"><span class="tag ok">Läuft seit ${hm(r.start)}</span><h2>${esc(proj(s, r.proj).name)}</h2><div class="big">${live(s, today(s, me, r.proj))}</div>${r.tasks?.length ? `<p>${esc(taskNames(proj(s, r.proj), r.tasks))}</p>` : ""}<p class="mut">heute auf diesem Projekt</p><div class="btns even" data-p="${r.proj}">${stampBtns("run")}</div><button class="lnk pad" data-proj="${r.proj}">${tasksOf(proj(s, r.proj)).length ? "Unterpunkte ändern, Dateien" : "Dateien und Hinweise"}</button></section>` : `<section class="card clock"><h2>Du bist nicht eingestempelt</h2><p class="mut">Wähle ein Projekt oder eine Arbeit aus.</p></section>`)
       + `<button class="btn pri" data-tab="list">${r ? "Anderes Projekt wählen" : "Projekt wählen"}</button>`
       + (ps.length ? `<h2>Pausiert</h2>${ps.map(p => `<section class="card stack"><div><b>${esc(p.name)}</b><div class="mut">bisher ${dur(sum(of(s, me, p.id)))}${curTasks(s, me, p.id).length ? " · " + esc(taskNames(p, curTasks(s, me, p.id))) : ""}</div></div><div class="btns even" data-p="${p.id}">${stampBtns("pause")}</div></section>`).join("")}` : ""); }
-  if (tab === "list") h = `<h1>Projekte</h1>${s.projects.filter(p => p.status === "open").map(p => `<button class="card row" data-proj="${p.id}"><span class="f"><b>${esc(p.name)}</b><span class="mut">${esc(p.type)}${p.files.length ? ` · ${p.files.length} ${p.files.length === 1 ? "Datei" : "Dateien"}` : ""}</span></span>${tag(stateOf(s, me, p.id))}</button>`).join("") || '<p class="mut">Zurzeit gibt es keine offenen Projekte.</p>'}`;
+  if (tab === "list") h = `<h1>Projekte</h1>${s.projects.filter(p => p.status === "open").map(p => `<button class="card row" data-proj="${p.id}"><span class="f"><b>${esc(p.name)}</b><span class="mut">${esc(p.type)}${p.files.length ? ` · ${p.files.length} ${p.files.length === 1 ? "Datei" : "Dateien"}` : ""}${noteCount(p)}</span></span>${tag(stateOf(s, me, p.id))}</button>`).join("") || '<p class="mut">Zurzeit gibt es keine offenen Projekte.</p>'}`;
   if (tab === "proj") { const p = proj(s, cur); if (!p || p.status !== "open") return go("list"); const st = stateOf(s, me, cur); initPick(s, me, cur);
-    h = `<button class="lnk back" data-tab="list">Alle Projekte</button><h1>${esc(p.name)}</h1><p class="mut">${esc(p.type)}</p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ""}${tasksOf(p).length ? checks(s, me, p) : ""}<section class="card clock">${tag(st)}<div class="big">${live(s, today(s, me, cur))}</div><p class="mut">heute auf diesem Projekt</p><div class="btns even" data-p="${p.id}">${stampBtns(st)}</div></section><h2>Dateien</h2>${files(p, "Öffnen")}`; }
+    h = `<button class="lnk back" data-tab="list">Alle Projekte</button><h1>${esc(p.name)}</h1><p class="mut">${esc(p.type)}</p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ""}${tasksOf(p).length ? checks(s, me, p) : ""}<section class="card clock">${tag(st)}<div class="big">${live(s, today(s, me, cur))}</div><p class="mut">heute auf diesem Projekt</p><div class="btns even" data-p="${p.id}">${stampBtns(st)}</div></section><h2>Dateien</h2>${files(p, "Öffnen")}${chat(p, me)}`; }
   if (tab === "times") { const l = of(s, me).sort((a, b) => b.start - a.start), days = [...new Set(l.map(e => dayKey(e.start)))];
     h = `<h1>Meine Zeiten</h1>${days.map(k => { const d = l.filter(e => dayKey(e.start) === k), ps = [...new Set(d.map(e => e.proj))]; return `<section class="card stack"><div class="row"><b class="f">${dayName(d[0].start)}</b><b>${live(s, d)}</b></div>${ps.map(p => `<div>${esc(proj(s, p)?.name)}<div class="mut">${d.filter(e => e.proj === p).sort((a, b) => a.start - b.start).map(span).join(" · ")}</div></div>`).join("")}</section>`; }).join("") || '<p class="mut">Noch keine Zeiten gestempelt.</p>'}`; }
   root.innerHTML = `<header class="bar">${logo}<div class="mut">${esc(who.name)} <button class="btn sm" data-tab="logout">Abmelden</button></div></header><main class="stack">${h}</main><nav class="tabs">${[["home", "Start"], ["list", "Projekte"], ["times", "Meine Zeiten"]].map(([t, n]) => `<button data-tab="${t}" ${t === tab || (t === "list" && tab === "proj") ? 'aria-current="page"' : ""}>${n}</button>`).join("")}</nav>`;
@@ -25,6 +25,7 @@ render = () => {
 root.addEventListener("submit", e => { e.preventDefault(); const f = e.target, x = emp(store.get(), f.n.value); if (x && x.code === f.c.value) { setMe(x.id); go("home"); } else { f.c.value = ""; toast("Der Code stimmt nicht.", true); } });
 root.addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  onNote(b, cur, me);
   if (d.tab === "logout") { setMe(null); go("home"); } else if (d.tab) go(d.tab);
   if (d.proj) go("proj", d.proj);
   if (d.do) { if (await stamp(d.do, me, b.closest("[data-p]")?.dataset.p || cur) && d.do === "start") go("home"); }
