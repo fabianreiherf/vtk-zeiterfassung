@@ -105,6 +105,7 @@ function torView() {
   return { on: true, up: true, probe: probeOn(), door: s.door, gate: s.gate, mv: s.mv || 0, sc: s.sc || 0, ml: s.ml || 4, hallo: hallo || null };
 }
 const push = o => { const d = `data: ${JSON.stringify(o)}\n\n`; for (const a of streams) a.write(d); };
+echt.bildschirm = () => streams.size > 0;
 for (const x of [echt, probe]) x.on("up", v => { if (x !== tor) return; T = null; fresh = listNeu = true; ver++; console.log(v ? "Torsteuerung verbunden" : "Torsteuerung getrennt"); if (!v) push({ bild: bild(), tor: torView() }); });
 echt.on("info", () => ver++); echt.on("host", h => { if (K.tor?.key) { K.tor.host = h; saveK(); } });
 for (const x of [echt, probe]) x.on("msg", o => {
@@ -152,7 +153,7 @@ async function handle(q, a, u, local) {
       return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, bild: bild(), tor: { on: torOn(), probe: probeOn(), up: tor.up, why: tor.why } } : {} });
     }
     if (p === "strom" && local) {            // laufende Meldungen der Torsteuerung an das Terminal
-      a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ bild: bild(), tor: torView() })}\n\n`); streams.add(a); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); }); return;
+      a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ bild: bild(), tor: torView() })}\n\n`); streams.add(a); echt.hi(); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); echt.hi(); }); return;
     }
     if (p.startsWith("datei/")) {
       const id = p.slice(6), P = w && w.role !== "terminal" && (adm ? S.projects : R.openFor(S, w.id)).find(x => x.files.some(f => f.id === id)), f = P?.files.find(f => f.id === id), z = path.join(FILES, f ? f.id : "-"); if (!f || !/^\w+$/.test(id) || !fs.existsSync(z)) return send(a, 404, { error: "Die Datei gibt es nicht." });

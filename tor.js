@@ -54,7 +54,7 @@ class Tor extends EventEmitter {
     const s = x.s; let buf = x.rest, crx = 0n, ctx = 0n, last = Date.now(); this.sock = s; this.why = "";
     const iv = n => { const b = Buffer.alloc(12); b.writeBigUInt64BE(n, 4); return b; };
     this.tx = o => { const p = Buffer.from(JSON.stringify(o)); if (p.length > 700) return false; const c = crypto.createCipheriv("aes-256-gcm", x.tx, iv(ctx++)), e = Buffer.concat([c.update(p), c.final(), c.getAuthTag()]); s.write(`F ${e.toString("base64")}\n`); return true; };
-    const hi = setInterval(() => { if (Date.now() - last > 12000) s.destroy(); else this.tx({ op: "hi" }); }, 3000);
+    const hi = setInterval(() => { if (Date.now() - last > 12000) s.destroy(); else this.hi(); }, 3000);
     const feed = () => {
       let e; while ((e = buf.indexOf("\n")) >= 0) {
         const l = buf.slice(0, e).trim(); buf = buf.slice(e + 1); let o;
@@ -66,6 +66,7 @@ class Tor extends EventEmitter {
     this.setUp(true); this.tx({ op: "persons" });
     return new Promise(ok => { s.on("data", d => { buf += d.toString("latin1"); feed(); }); s.on("close", () => { clearInterval(hi); this.tx = null; if (this.sock === s) this.sock = null; this.why = "weg"; if (run === this.run) this.setUp(false); ok(true); }); feed(); });
   }
+  hi() { if (this.up && this.tx) this.tx({ op: "hi", term: !!this.bildschirm?.() }); }   // Lebenszeichen: ist der Terminal-Bildschirm offen? Wenn nicht, springt das Display der Blackbox ein
   send(o) { return !!(this.up && this.tx && this.tx(o)); }
 }
 const wait = t => new Promise(ok => setTimeout(ok, t).unref());
