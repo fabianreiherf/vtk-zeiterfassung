@@ -3,7 +3,7 @@
 //                 NETZ  (WLAN bzw. später Tunnel):   Handy-App und Verwaltung
 "use strict";
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const R = require("./regeln.js"), { Tor, cleanKey, okKey } = require("./tor.js");
+const R = require("./regeln.js"), { Tor, cleanKey, okKey } = require("./tor.js"), { Probe } = require("./tor-probe.js");
 const PROG = __dirname, ROOT = process.env.VTK_ORDNER || path.dirname(PROG), DATA = path.join(ROOT, "daten"), FILES = path.join(DATA, "dateien"), BACK = path.join(DATA, "sicherung");
 for (const d of [DATA, FILES, BACK]) fs.mkdirSync(d, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (x) { if (x.code === "ENOENT") return d; throw x; } };
@@ -91,19 +91,22 @@ async function fetchUpdate() {
 if (!process.env.VTK_KEIN_UPDATE) { setTimeout(() => checkUpdate().catch(() => {}), 20000).unref(); setInterval(() => checkUpdate().catch(() => {}), 6 * 3600e3).unref(); }
 
 // ---------- Torsteuerung (Blackbox im selben WLAN), nur wenn in der Verwaltung ein Schlüssel eingetragen ist ----------
-const tor = new Tor(), streams = new Set(), ASK = 60000; let T = null, hid = null, fresh = true, ask = null, plist = [], pinWait = null;
-const torOn = () => !!K.tor?.key;
+const echt = new Tor(), probe = new Probe(); let tor = echt; const streams = new Set(), ASK = 60000; let T = null, hid = null, fresh = true, ask = null, plist = [], pinWait = null;
+const probeOn = () => !!K.tor?.probe, torOn = () => !!K.tor?.key || probeOn();
+const personOf = o => o.emp && probeOn() ? S.employees.find(e => e.id === o.emp && e.active) : o.pid && S.employees.find(e => e.tor === o.pid && e.active);
+function torStart() { echt.stop(); probe.stop(); ask = T = lastList = null; tor = probeOn() ? probe : echt; if (torOn()) tor.start(K.tor.key, K.tor.host); ver++; push({ tor: torView() }); }
 function torView() {
-  if (!torOn()) return { on: false }; if (!tor.up || !T) return { on: true, up: false };
-  const s = T, z = ask && ask.hid === s.hid && ask.till > Date.now() && R.emp(S, ask.emp)?.active, hallo = s.hs && { hid: s.hid, name: String(s.name || ""), gr: String(s.gr || ""), dd: !!s.dd, gf: !!s.gf, auth: s.auth || 0, zeit: !!z, spaet: !z && !!s.pid && S.employees.some(e => e.tor === s.pid && e.active) };
-  return { on: true, up: true, door: s.door, gate: s.gate, mv: s.mv || 0, sc: s.sc || 0, ml: s.ml || 4, hallo: hallo || null };
+  if (!torOn()) return { on: false }; if (!tor.up || !T) return { on: true, up: false, probe: probeOn() };
+  const s = T, z = ask && ask.hid === s.hid && ask.till > Date.now() && R.emp(S, ask.emp)?.active, hallo = s.hs && { hid: s.hid, name: String(s.name || ""), gr: String(s.gr || ""), dd: !!s.dd, gf: !!s.gf, auth: s.auth || 0, zeit: !!z, spaet: !z && !!personOf(s) };
+  return { on: true, up: true, probe: probeOn(), door: s.door, gate: s.gate, mv: s.mv || 0, sc: s.sc || 0, ml: s.ml || 4, hallo: hallo || null };
 }
 const push = o => { const d = `data: ${JSON.stringify(o)}\n\n`; for (const a of streams) a.write(d); };
-tor.on("up", v => { T = null; fresh = listNeu = true; ver++; console.log(v ? "Torsteuerung verbunden" : "Torsteuerung getrennt"); if (!v) push({ tor: torView() }); });
-tor.on("info", () => ver++); tor.on("host", h => { if (K.tor) { K.tor.host = h; saveK(); } });
-tor.on("msg", o => {
+for (const x of [echt, probe]) x.on("up", v => { if (x !== tor) return; T = null; fresh = listNeu = true; ver++; console.log(v ? "Torsteuerung verbunden" : "Torsteuerung getrennt"); if (!v) push({ tor: torView() }); });
+echt.on("info", () => ver++); echt.on("host", h => { if (K.tor?.key) { K.tor.host = h; saveK(); } });
+for (const x of [echt, probe]) x.on("msg", o => {
+  if (x !== tor) return;
   if (o.t === "st") {
-    if (o.hs && o.hid !== hid) { hid = o.hid; const e = !fresh && o.pid && S.employees.find(e => e.tor === o.pid && e.active); ask = e ? { hid, emp: e.id, till: Date.now() + ASK } : null; }   // nach einem Verbindungsaufbau ist unklar, wie alt die Begrüßung ist
+    if (o.hs && o.hid !== hid) { hid = o.hid; const e = !fresh && personOf(o); ask = e ? { hid, emp: e.id, till: Date.now() + ASK } : null; }   // nach einem Verbindungsaufbau ist unklar, wie alt die Begrüßung ist
     fresh = false; T = o; push({ tor: torView() });
   } else if (o.t === "ev") push({ ev: { k: String(o.k), title: String(o.title), text: String(o.text || "") } });
   else if (o.t === "pin") { pinWait?.(o); pinWait = null; }
@@ -141,7 +144,7 @@ async function handle(q, a, u, local) {
     if (p === "stand") {
       if (!w) return send(a, 401, { error: view === "terminal" ? "Das Terminal läuft nur direkt am Server-PC." : "Bitte anmelden.", einrichten: !K.admin, lokal: local });
       const v = [START, ver, w.role, w.id || ""].join("-"); if (u.searchParams.get("v") === v) return send(a, 200, { gleich: true });
-      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, tor: { on: torOn(), up: tor.up, why: tor.why } } : {} });
+      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, tor: { on: torOn(), probe: probeOn(), up: tor.up, why: tor.why } } : {} });
     }
     if (p === "strom" && local) {            // laufende Meldungen der Torsteuerung an das Terminal
       a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ tor: torView() })}\n\n`); streams.add(a); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); }); return;
@@ -180,6 +183,7 @@ async function handle(q, a, u, local) {
   }
   if (p === "terminal/tor" && local) {       // Bedienung wie am Display der Blackbox. Ob etwas erlaubt ist, entscheidet immer die Blackbox
     const nix = { error: "Keine Verbindung zur Torsteuerung." }, op = b.op;
+    if (op === "sim") { if (!probeOn()) return send(a, 403, { error: "Nur im Probebetrieb" }); const e = R.emp(S, String(b.emp)); probe.sim(String(b.was), e?.active ? { id: e.id, name: e.name } : { name: "Gast" }); return send(a, 200, {}); }
     if (op === "gate" && ["open", "close"].includes(b.dir)) return send(a, 200, tor.send({ op, dir: b.dir }) ? {} : nix);
     if (op === "door" || op === "skip") return send(a, 200, tor.send({ op }) ? {} : nix);
     if (op === "pin" && /^\d{4,8}$/.test(b.pin)) { if (pinWait) return send(a, 200, { error: "Einen Moment bitte." }); if (!tor.send({ op, pin: b.pin })) return send(a, 200, nix); const r = await new Promise(ok => { pinWait = ok; setTimeout(() => { if (pinWait === ok) { pinWait = null; ok(null); } }, 4000); }); return send(a, 200, !r ? { error: "Die Torsteuerung antwortet nicht." } : r.ok ? {} : { error: String(r.msg || "Falscher Code") }); }
@@ -204,9 +208,10 @@ async function handle(q, a, u, local) {
     if (!adm) return send(a, 401, { error: "Bitte anmelden." });
     if (p === "admin/passwort") { const k = "admin-pw", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.old || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das bisherige Passwort stimmt nicht." }); } if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." }); fails.delete(k); K.admin = hashPw(String(b.pw)); K.sessions = K.sessions.filter(x => x.role !== "admin"); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {}); }
     if (p === "admin/tor") {
-      if (!b.key) { delete K.tor; saveK(); tor.stop(); ask = T = null; ver++; push({ tor: torView() }); return send(a, 200, {}); }
+      if (b.probe) { if (K.tor?.key) return send(a, 200, { error: "Es ist schon eine echte Torsteuerung verbunden." }); K.tor = { probe: true }; saveK(); torStart(); return send(a, 200, {}); }
+      if (!b.key) { delete K.tor; saveK(); torStart(); return send(a, 200, {}); }
       const k = cleanKey(b.key); if (!okKey(k)) return send(a, 200, { error: "Der Schlüssel hat 20 Zeichen. Bitte genau aus der Torcode-App übernehmen." });
-      K.tor = { key: k, host: "" }; saveK(); tor.start(k, ""); ver++; push({ tor: torView() }); return send(a, 200, {});
+      K.tor = { key: k, host: "" }; saveK(); torStart(); return send(a, 200, {});
     }
     if (p === "admin/koppeln") { const e = R.emp(S, String(b.emp)); if (!e?.active) return send(a, 200, { error: "Dieser Mitarbeiter ist nicht freigeschaltet." }); for (const [c, x] of pairs) if (x.id === e.id || x.till < Date.now()) pairs.delete(c); const c = Array.from(crypto.randomBytes(8), x => ABC[x % 32]).join(""); pairs.set(c, { id: e.id, till: Date.now() + 30 * 60000 }); return send(a, 200, { code: c.slice(0, 4) + "-" + c.slice(4) }); }
     if (p === "admin/entkoppeln") { dropPhones(String(b.emp)); saveK(); ver++; return send(a, 200, {}); }
@@ -237,7 +242,7 @@ const listener = local => async (q, a) => {
   } catch (x) { if (!x.http) console.error(new Date().toISOString(), q.method, q.url.split("?")[0], x.message); if (!a.headersSent) send(a, x.http || 500, { error: x.http ? x.message : "Auf dem Server ist ein Fehler aufgetreten. Es wurde nichts gespeichert." }); else a.destroy(); }
 };
 const list = [[true, CFG.portLokal, "127.0.0.1"]]; if (CFG.netz) list.push([false, CFG.portNetz, "0.0.0.0"]);
-if (torOn()) tor.start(K.tor.key, K.tor.host);
+if (torOn()) torStart();
 let open = 0;
 for (const [local, port, h] of list) http.createServer(listener(local)).on("error", x => { console.error(`Port ${port}: ${x.message}`); process.exit(1); }).listen(port, h, () => {
   console.log(`${local ? "Terminal und Verwaltung (dieser PC)" : "App und Verwaltung (Netzwerk)"}: http://${local ? "localhost" : "<Adresse dieses PCs>"}:${port}`);
