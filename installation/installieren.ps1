@@ -21,6 +21,25 @@ function Pruefe($datei, $soll) {
   if ($ist -ne $soll) { throw "Die Datei $(Split-Path $datei -Leaf) ist nicht in Ordnung (Prüfsumme). Bitte in 10 Minuten noch einmal versuchen." }
 }
 
+# Rechte: Nur Administratoren, System und das Dienstkonto "Lokaler Dienst" dürfen in den Ordner (Personaldaten).
+# Die Rechte werden nur am Hauptordner gesetzt, alles darunter erbt sie. Repariert auch ältere, falsch gesetzte Rechte.
+function Rechte($ordner) {
+  & icacls.exe $ordner /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Die Rechte für den Ordner konnten nicht gesetzt werden.' }
+  if (-not (Get-ChildItem $ordner -Force)) { return }
+  & cmd.exe /c "icacls ""$ordner\*"" /reset /T /C /Q >nul 2>&1"
+  if ($LASTEXITCODE -ne 0) {
+    & cmd.exe /c "takeown /F ""$ordner"" /R /A /D J >nul 2>&1 || takeown /F ""$ordner"" /R /A /D Y >nul 2>&1"
+    & cmd.exe /c "icacls ""$ordner\*"" /reset /T /C /Q >nul 2>&1"
+    if ($LASTEXITCODE -ne 0) { throw 'Die Rechte im Ordner C:\VTK-Zeiterfassung ließen sich nicht reparieren.' }
+  }
+}
+# Darf das Dienstkonto die Datei wirklich starten?
+function DienstDarf($datei) {
+  $sid = New-Object Security.Principal.SecurityIdentifier 'S-1-5-19'
+  $regeln = (Get-Acl $datei).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+  return [bool]($regeln | Where-Object { $_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAndExecute) -eq [Security.AccessControl.FileSystemRights]::ReadAndExecute })
+}
 # Ist der Port frei? Erkennt auch von Windows gesperrte Ports
 function Frei($port) {
   $l = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Any, $port)
@@ -72,14 +91,15 @@ try {
     Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Ziel\node.exe" } | Stop-Process -Force
     Start-Sleep -Seconds 2
   }
+  New-Item -ItemType Directory -Path $Ziel -Force | Out-Null
+  Rechte $Ziel
   New-Item -ItemType Directory -Path "$Ziel\daten" -Force | Out-Null
   if (Test-Path "$Ziel\programm") { Remove-Item "$Ziel\programm" -Recurse -Force }
   Copy-Item "$tmp\programm" "$Ziel\programm" -Recurse
   Copy-Item "$tmp\programm\starter.js" "$Ziel\starter.js" -Force
   Copy-Item "$tmp\node.exe" "$Ziel\node.exe" -Force
-  # Nur Administratoren, System und das Dienstkonto dürfen in den Ordner (Personaldaten)
-  & icacls.exe $Ziel /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /T /C /Q | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'Die Rechte für den Ordner konnten nicht gesetzt werden.' }
+  Rechte $Ziel
+  foreach ($d in "$Ziel\node.exe", "$Ziel\starter.js", "$Ziel\programm\server.js") { if (-not (DienstDarf $d)) { throw "Dem Dienstkonto fehlen Rechte für $d" } }
 
   # Belegt ein anderes Programm die Ports, wird auf freie ausgewichen
   $cfgDatei = "$Ziel\daten\einstellungen.json"
