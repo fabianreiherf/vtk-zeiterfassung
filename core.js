@@ -148,7 +148,9 @@ function onCheck(ev, e) {
 // Notizen zum Projekt: who = Mitarbeiter-ID oder null für den Admin
 let draft = "";
 const noteCount = p => { const n = (p.chat || []).length; return n ? ` · ${n} ${n === 1 ? "Notiz" : "Notizen"}` : ""; };
-const chat = (p, who) => `<section class="stack chat"><h2>Notizen zum Projekt</h2>${(p.chat || []).length ? `<ul>${p.chat.map(n => `<li class="${(n.emp ?? null) === who ? "own" : ""}"><div class="nh"><b>${esc(n.name)}</b><span class="mut">${dayName(n.at)} ${hm(n.at)} Uhr</span>${who === null || n.emp === who ? `<button class="lnk" data-delnote="${n.id}">Löschen</button>` : ""}</div><p>${esc(n.text)}</p></li>`).join("")}</ul>` : '<p class="mut">Noch keine Notizen. Schreib hier, worauf andere achten sollen.</p>'}<label>Neue Notiz<textarea id="note" rows="2" maxlength="1000">${esc(draft)}</textarea></label><button class="btn pri" data-note>Notiz speichern</button></section>`;
+// Notizen aus älteren Versionen haben noch keine Farbe: dann nach der Reihenfolge im Projekt
+const noteColor = (p, n) => (n.c ?? [...new Set(p.chat.filter(x => x.emp).map(x => x.emp))].indexOf(n.emp)) % 10;
+const chat = (p, who) => `<section class="stack chat"><h2>Notizen zum Projekt</h2>${(p.chat || []).length ? `<ul>${p.chat.map(n => `<li class="${n.emp ? "c" + noteColor(p, n) : ""}"><div class="nh"><b>${esc(n.name)}${(n.emp ?? null) === who ? " (du)" : ""}</b><span class="mut">${dayName(n.at)} ${hm(n.at)} Uhr</span>${who === null || n.emp === who ? `<button class="lnk" data-delnote="${n.id}">Löschen</button>` : ""}</div><p>${esc(n.text)}</p></li>`).join("")}</ul>` : '<p class="mut">Noch keine Notizen. Schreib hier, worauf andere achten sollen.</p>'}<label>Neue Notiz<textarea id="note" rows="2" maxlength="1000">${esc(draft)}</textarea></label><button class="btn pri" data-note>Notiz speichern</button></section>`;
 addEventListener("input", e => { if (e.target.id === "note") draft = e.target.value; });
 async function onNote(b, id, who) {
   if ("note" in b.dataset) {

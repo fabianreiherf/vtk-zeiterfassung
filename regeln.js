@@ -1,5 +1,5 @@
 // VTK-Zeiterfassung: Daten-Regeln. Diese Datei läuft im Browser (Testversion) UND auf dem Server-PC.
-const VERSION = "0.5";
+const VERSION = "0.6";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const MIN = 60000;
 let clockOff = 0;                                              // Abweichung der Geräteuhr zur Server-Uhr
@@ -44,6 +44,12 @@ const ids = v => Array.isArray(v) ? [...new Set(v.map(String))] : [];
 const setDone = (s, e, p, l) => l.forEach(i => { const t = proj(s, p)?.tasks.find(t => t.id === i); if (t) t.done = { by: emp(s, e).name, at: nowMs() }; });
 const note = (s, text) => { (s.log ||= []).push({ at: nowMs(), text }); if (s.log.length > 2000) s.log.splice(0, s.log.length - 2000); };
 const dupeName = l => { const n = l.map(t => t.name.toLowerCase()), i = n.findIndex((x, k) => n.indexOf(x) !== k); return i < 0 ? "" : `„${l[i].name}“ kommt doppelt vor.`; };
+// Feste Farbe je Person für die Notizen: die erste, die noch niemand hat
+function colorOf(s, id) {
+  const e = emp(s, id); if (!e) return 0;
+  if (e.col == null) { const used = s.employees.map(x => x.col); let i = 0; while (used.includes(i)) i++; e.col = i; }
+  return e.col;
+}
 const newSeg = (e, p, tasks) => ({ id: uid(), emp: e, proj: p, start: now(), end: null, reason: "", tasks });
 const E = error => ({ error });
 const MINE = {                                                 // darf jeder angemeldete Mitarbeiter, immer nur für sich selbst
@@ -72,7 +78,8 @@ const MINE = {                                                 // darf jeder ang
   },
   noteAdd(s, a, w) {
     const P = proj(s, a.p), text = txt(a.text, 1000); if (!P || (w.role !== "admin" && P.status !== "open")) return E("Dieses Projekt gibt es nicht mehr."); if (!text) return E("Bitte erst eine Notiz eingeben.");
-    (P.chat ||= []).push({ id: uid(), emp: w.role === "admin" ? null : w.id, name: w.role === "admin" ? "Admin" : emp(s, w.id).name, at: nowMs(), text });
+    (P.chat ||= []).forEach(n => { if (n.emp && n.c == null) n.c = colorOf(s, n.emp); });
+    P.chat.push({ id: uid(), emp: w.role === "admin" ? null : w.id, c: w.role === "admin" ? null : colorOf(s, w.id), name: w.role === "admin" ? "Admin" : emp(s, w.id).name, at: nowMs(), text });
   },
   noteDel(s, a, w) {
     const P = proj(s, a.p), n = P?.chat?.find(n => n.id === a.id); if (!n) return E("Diese Notiz gibt es nicht mehr.");
