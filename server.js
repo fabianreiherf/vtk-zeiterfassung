@@ -94,20 +94,21 @@ if (!process.env.VTK_KEIN_UPDATE) { setTimeout(() => checkUpdate().catch(() => {
 const echt = new Tor(), probe = new Probe(); let tor = echt; const streams = new Set(), ASK = 60000; let T = null, hid = null, fresh = true, ask = null, plist = [], pinWait = null;
 const probeOn = () => !!K.tor?.probe, torOn = () => !!K.tor?.key || probeOn();
 const personOf = o => o.emp && probeOn() ? S.employees.find(e => e.id === o.emp && e.active) : o.pid && S.employees.find(e => e.tor === o.pid && e.active);
-function torStart() { echt.stop(); probe.stop(); ask = T = lastList = null; tor = probeOn() ? probe : echt; if (torOn()) tor.start(K.tor.key, K.tor.host); ver++; push({ tor: torView() }); }
+const bild = () => ["a", "b", "c"].includes(K.bild) ? K.bild : "a";   // Aufteilung am Terminal, wählbar in der Verwaltung
+function torStart() { echt.stop(); probe.stop(); ask = T = lastList = null; tor = probeOn() ? probe : echt; if (torOn()) tor.start(K.tor.key, K.tor.host); ver++; push({ bild: bild(), tor: torView() }); }
 function torView() {
   if (!torOn()) return { on: false }; if (!tor.up || !T) return { on: true, up: false, probe: probeOn() };
   const s = T, z = ask && ask.hid === s.hid && ask.till > Date.now() && R.emp(S, ask.emp)?.active, hallo = s.hs && { hid: s.hid, name: String(s.name || ""), gr: String(s.gr || ""), dd: !!s.dd, gf: !!s.gf, auth: s.auth || 0, zeit: !!z, spaet: !z && !!personOf(s) };
   return { on: true, up: true, probe: probeOn(), door: s.door, gate: s.gate, mv: s.mv || 0, sc: s.sc || 0, ml: s.ml || 4, hallo: hallo || null };
 }
 const push = o => { const d = `data: ${JSON.stringify(o)}\n\n`; for (const a of streams) a.write(d); };
-for (const x of [echt, probe]) x.on("up", v => { if (x !== tor) return; T = null; fresh = listNeu = true; ver++; console.log(v ? "Torsteuerung verbunden" : "Torsteuerung getrennt"); if (!v) push({ tor: torView() }); });
+for (const x of [echt, probe]) x.on("up", v => { if (x !== tor) return; T = null; fresh = listNeu = true; ver++; console.log(v ? "Torsteuerung verbunden" : "Torsteuerung getrennt"); if (!v) push({ bild: bild(), tor: torView() }); });
 echt.on("info", () => ver++); echt.on("host", h => { if (K.tor?.key) { K.tor.host = h; saveK(); } });
 for (const x of [echt, probe]) x.on("msg", o => {
   if (x !== tor) return;
   if (o.t === "st") {
     if (o.hs && o.hid !== hid) { hid = o.hid; const e = !fresh && personOf(o); ask = e ? { hid, emp: e.id, till: Date.now() + ASK } : null; }   // nach einem Verbindungsaufbau ist unklar, wie alt die Begrüßung ist
-    fresh = false; T = o; push({ tor: torView() });
+    fresh = false; T = o; push({ bild: bild(), tor: torView() });
   } else if (o.t === "ev") push({ ev: { k: String(o.k), title: String(o.title), text: String(o.text || "") } });
   else if (o.t === "pin") { pinWait?.(o); pinWait = null; }
   else if (o.t === "p") { if (o.i === 0) plist = []; plist.push(o); }
@@ -144,10 +145,10 @@ async function handle(q, a, u, local) {
     if (p === "stand") {
       if (!w) return send(a, 401, { error: view === "terminal" ? "Das Terminal läuft nur direkt am Server-PC." : "Bitte anmelden.", einrichten: !K.admin, lokal: local });
       const v = [START, ver, w.role, w.id || ""].join("-"); if (u.searchParams.get("v") === v) return send(a, 200, { gleich: true });
-      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, tor: { on: torOn(), probe: probeOn(), up: tor.up, why: tor.why } } : {} });
+      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, bild: bild(), tor: { on: torOn(), probe: probeOn(), up: tor.up, why: tor.why } } : {} });
     }
     if (p === "strom" && local) {            // laufende Meldungen der Torsteuerung an das Terminal
-      a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ tor: torView() })}\n\n`); streams.add(a); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); }); return;
+      a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ bild: bild(), tor: torView() })}\n\n`); streams.add(a); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); }); return;
     }
     if (p.startsWith("datei/")) {
       const id = p.slice(6), P = w && w.role !== "terminal" && (adm ? S.projects : R.openFor(S, w.id)).find(x => x.files.some(f => f.id === id)), f = P?.files.find(f => f.id === id), z = path.join(FILES, f ? f.id : "-"); if (!f || !/^\w+$/.test(id) || !fs.existsSync(z)) return send(a, 404, { error: "Die Datei gibt es nicht." });
@@ -207,6 +208,7 @@ async function handle(q, a, u, local) {
   if (p.startsWith("admin/")) {
     if (!adm) return send(a, 401, { error: "Bitte anmelden." });
     if (p === "admin/passwort") { const k = "admin-pw", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.old || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das bisherige Passwort stimmt nicht." }); } if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." }); fails.delete(k); K.admin = hashPw(String(b.pw)); K.sessions = K.sessions.filter(x => x.role !== "admin"); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {}); }
+    if (p === "admin/bild") { if (!["a", "b", "c"].includes(b.bild)) return send(a, 400, { error: "Ungültige Anfrage" }); K.bild = b.bild; saveK(); ver++; push({ bild: bild(), tor: torView() }); return send(a, 200, {}); }
     if (p === "admin/tor") {
       if (b.probe) { if (K.tor?.key) return send(a, 200, { error: "Es ist schon eine echte Torsteuerung verbunden." }); K.tor = { probe: true }; saveK(); torStart(); return send(a, 200, {}); }
       if (!b.key) { delete K.tor; saveK(); torStart(); return send(a, 200, {}); }

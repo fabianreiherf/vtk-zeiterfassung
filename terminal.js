@@ -59,9 +59,11 @@ const gi = up => { const run = box.gate === (up ? "opening" : "closing"), id = u
 let doorWas = null, doorAt = 0; const AUF = 900, doorNote = () => { if (box.door === "unlocked" && doorWas && doorWas !== "unlocked") doorAt = Date.now(); doorWas = box.door; };
 const lockNew = () => { const t = Date.now() - doorAt; return t < AUF ? `<svg class="lock un auf" style="--d:-${t}ms" ` : '<svg class="lock un" '; };
 // Aufteilung von Startbild und Begrüßung: a = drei kleinere Felder, b = Knöpfe rechts untereinander, c = groß
-let form = "a"; try { form = localStorage.getItem("vtk-aufteilung") || "a"; } catch {} document.body.dataset.bild = form;
-const formBtns = () => `<div class="btns formen"><span class="mut">Aufteilung:</span>${[["a", "Entwurf A"], ["b", "Entwurf B"], ["c", "Groß"]].map(([k, n]) => `<button class="btn sm ${form === k ? "pri" : ""}" data-form="${k}">${n}</button>`).join("")}</div>`;
-const probeBox = (s, un) => `${!box.probe ? "" : `<section class="simbox"><div class="simkopf"><p class="mut"><b class="wa">Probebetrieb.</b> Kein echtes Tor angeschlossen, der Mastercode ist 1234. Zum Ausprobieren:</p>${formBtns()}</div><div class="btns">${s.employees.filter(e => e.active).slice(0, 3).map(e => `<button class="btn sm" data-pr="hallo" data-pe="${e.id}">${esc(e.name.split(" ")[0])} öffnet das Tor</button>`).join("")}<button class="btn sm" data-pr="hallo">Gast öffnet das Tor</button>${un ? '<button class="btn sm" data-pr="lock">Tür wieder verriegeln</button>' : ""}<button class="btn sm" data-pr="sched">Zeitplan schließt das Tor</button><button class="btn sm" data-pr="aus">Verbindung fällt aus</button></div></section>`}`;
+// Am Server kommt die Auswahl aus der Verwaltung, in der Testversion gibt es Knöpfe dafür
+let form = "a"; if (!SERVER) try { form = localStorage.getItem("vtk-aufteilung") || "a"; } catch {}
+const setForm = k => { if (!k || k === form) return; form = document.body.dataset.bild = k; render(); }; document.body.dataset.bild = form;
+const formBtns = () => `<div class="btns formen"><span class="mut">Aufteilung:</span>${[["a", "Drei Felder"], ["b", "Balken"], ["c", "Groß"]].map(([k, n]) => `<button class="btn sm ${form === k ? "pri" : ""}" data-form="${k}">${n}</button>`).join("")}</div>`;
+const probeBox = (s, un) => `${!box.probe ? "" : `<section class="simbox"><div class="simkopf"><p class="mut"><b class="wa">Probebetrieb.</b> Kein echtes Tor angeschlossen, der Mastercode ist 1234. Zum Ausprobieren:</p></div><div class="btns">${s.employees.filter(e => e.active).slice(0, 3).map(e => `<button class="btn sm" data-pr="hallo" data-pe="${e.id}">${esc(e.name.split(" ")[0])} öffnet das Tor</button>`).join("")}<button class="btn sm" data-pr="hallo">Gast öffnet das Tor</button>${un ? '<button class="btn sm" data-pr="lock">Tür wieder verriegeln</button>' : ""}<button class="btn sm" data-pr="sched">Zeitplan schließt das Tor</button><button class="btn sm" data-pr="aus">Verbindung fällt aus</button></div></section>`}`;
 // Die drei großen Felder: Tor auf, Tür, Tor zu. Ist die Tür offen, sind die Torfelder grau (außer die Person darf es trotzdem).
 const tiles = (mid, warn) => { if (!gateOn() || !box.up) return ""; const un = box.door === "unlocked", no = un && !(hello?.gate && hello.gf) ? "disabled" : "";
   return `<div class="gtiles"><button class="btn gtile up" data-gate="open" ${no}>${gi(true)}<div class="tx">Tor auf</div></button>${un ? `<div class="gtile open">${lock(true).replace("<svg class=\"lock un\" ", lockNew())}<div class="tx"><b>Tür ist offen</b>${no ? `<span>${warn}</span>` : ""}</div></div>` : mid}<button class="btn gtile dn" data-gate="close" ${no}>${gi(false)}<div class="tx">Tor zu</div></button></div>`; };
@@ -135,7 +137,7 @@ root.addEventListener("click", async e => {
   if (d.gate) gate(d.gate);
   if ("zeit" in d) zeit(); if ("skip" in d) torCmd({ op: "skip" }); if ("door" in d && SERVER) torCmd({ op: "door" });
   if ("door" in d && !SERVER) { box.door = "unlocked"; hello.doorTill = 0; toast("Tür ist entriegelt"); render(); }
-  if (d.form) { form = document.body.dataset.bild = d.form; try { localStorage.setItem("vtk-aufteilung", form); } catch {} render(); }
+  if (d.form) { setForm(d.form); try { localStorage.setItem("vtk-aufteilung", form); } catch {} }
   if (d.pr) torCmd({ op: "sim", was: d.pr, emp: d.pe || "" });
   if (d.sim === "lock") { box.door = "locked"; render(); } else if (d.sim) greet(d.sim === "guest" ? { name: "Gast" } : emp(store.get(), d.sim) || store.get().employees[0], true);
   if (d.chip) chip(d.chip); if (d.name) { sel = d.name; pin = ""; go("pin"); } if (d.key) key(d.key); if (d.proj) go("proj", d.proj);
@@ -152,4 +154,4 @@ addEventListener("keydown", e => {
   else if (e.key === "Enter" && buf.length >= 6) { e.preventDefault(); const n = buf; buf = ""; pin = ""; chip(n); }
 });
 boot();
-if (SERVER) { const es = new EventSource("/api/strom"); es.onmessage = m => { const o = JSON.parse(m.data); if (o.tor) applyTor(o.tor); if (o.ev) { wake(); toast(o.ev.title + (o.ev.text ? ". " + o.ev.text : ""), ["warn", "err"].includes(o.ev.k)); } }; es.onerror = () => { if (box.on) applyTor({ on: true, up: false, probe: box.probe }); }; }
+if (SERVER) { const es = new EventSource("/api/strom"); es.onmessage = m => { const o = JSON.parse(m.data); if (o.bild) setForm(o.bild); if (o.tor) applyTor(o.tor); if (o.ev) { wake(); toast(o.ev.title + (o.ev.text ? ". " + o.ev.text : ""), ["warn", "err"].includes(o.ev.k)); } }; es.onerror = () => { if (box.on) applyTor({ on: true, up: false, probe: box.probe }); }; }
