@@ -57,6 +57,42 @@ dialog form{display:flex;flex-direction:column;gap:14px}.err{color:var(--bad)}.e
 .big3{justify-content:center;margin:0}.v-terminal .big3 .gbtn{flex-direction:column;gap:6px;min-height:150px}.big3 .gbtn svg:not(.lock){width:66px}.big3 .lock{width:52px;fill:#fff;stroke:#fff}.big3 span{font-size:17px;font-weight:400}
 .hi{text-align:center}.v-terminal .hi h1{font-size:54px}.huge{flex-direction:column}.huge small{font-size:20px;font-weight:400}.v-terminal .hi+.big3+.huge{min-height:130px!important}.end{align-self:center}
 .simbox{border-top:1px dashed var(--line);padding-top:12px}.simbox p{font-size:16px;margin-bottom:8px}
+/* Terminal im Querformat, ausgelegt auf 1920 × 1080. --u ist 1 Pixel dieser Vorlage und passt sich an, */
+/* auch wenn Windows die Anzeige auf 125 % oder 150 % vergrößert. */
+.pgrid{display:flex;flex-direction:column;gap:18px}
+@media(min-width:1000px) and (min-aspect-ratio:4/3){
+.v-terminal{--u:min(calc(100vw / 1920),calc(100vh / 1080));font-size:calc(28*var(--u));height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+.v-terminal #root{flex:1;min-height:0;display:flex;flex-direction:column}
+.v-terminal .bar{padding:calc(26*var(--u)) calc(48*var(--u)) calc(14*var(--u));flex:none}.v-terminal .logo{height:calc(92*var(--u))}
+.v-terminal main{flex:1;min-height:0;overflow-y:auto;width:100%;max-width:none;gap:calc(26*var(--u));padding:calc(10*var(--u)) calc(48*var(--u)) calc(36*var(--u))}
+.v-terminal h1{font-size:calc(54*var(--u))}.v-terminal h2{font-size:calc(34*var(--u))}.v-terminal .small,.v-terminal .tag,.v-terminal label:not(.check){font-size:calc(23*var(--u))}
+.v-terminal .btn{min-height:calc(92*var(--u));font-size:calc(30*var(--u));padding:calc(12*var(--u)) calc(30*var(--u));border-radius:calc(18*var(--u))}.v-terminal .btn.sm{min-height:calc(74*var(--u));font-size:calc(25*var(--u))}
+.v-terminal .card{border-radius:calc(20*var(--u));padding:calc(24*var(--u))}.v-terminal .card.row{min-height:calc(118*var(--u));gap:calc(20*var(--u))}
+.v-terminal .stack,.v-terminal .btns{gap:calc(16*var(--u))}.v-terminal .two{gap:calc(40*var(--u))}.v-terminal .note{padding:calc(18*var(--u)) calc(26*var(--u))}
+.v-terminal .big{font-size:calc(120*var(--u))}
+.v-terminal .p-start,.v-terminal .p-menu{justify-content:center}.v-terminal .time{font-size:calc(270*var(--u))}.v-terminal .date{font-size:calc(42*var(--u))}
+.v-terminal .lock{width:calc(260*var(--u))}.v-terminal .door h1{font-size:calc(72*var(--u))}.v-terminal .chipbox svg{width:calc(280*var(--u))}
+.v-terminal .foot .btn,.v-terminal .p-start>.btn{min-height:calc(120*var(--u));font-size:calc(38*var(--u))}
+.v-terminal .gbtn{max-width:calc(380*var(--u))}.v-terminal .gbtn svg:not(.lock){width:calc(66*var(--u))}
+.v-terminal .hi h1{font-size:calc(96*var(--u))}.v-terminal .hi .mut,.v-terminal .hi .wa{font-size:calc(34*var(--u))}
+.v-terminal .big3 .gbtn{min-height:calc(230*var(--u));font-size:calc(34*var(--u));gap:calc(12*var(--u))}.v-terminal .big3 .gbtn svg:not(.lock){width:calc(110*var(--u))}.v-terminal .big3 .lock{width:calc(84*var(--u))}.v-terminal .big3 span{font-size:calc(27*var(--u))}
+.v-terminal .huge,.v-terminal .hi+.big3+.huge{min-height:calc(200*var(--u))!important;font-size:calc(66*var(--u))!important}.v-terminal .huge small{font-size:calc(32*var(--u))}
+.v-terminal .p-login .two{flex:1;min-height:0;grid-template-columns:2fr 3fr;align-items:stretch}.v-terminal .p-login .chipbox{justify-content:center}.v-terminal .p-login section:last-child{display:flex;flex-direction:column;min-height:0}
+.v-terminal .names{grid-template-columns:repeat(3,1fr);gap:calc(18*var(--u));overflow-y:auto;align-content:start;min-height:0}.v-terminal .names .card{min-height:calc(112*var(--u));font-size:calc(30*var(--u))}
+.v-terminal .p-pin,.v-terminal .p-master{justify-content:center}.v-terminal .pin{gap:calc(22*var(--u))}.v-terminal .keys{grid-template-columns:repeat(3,calc(210*var(--u)));gap:calc(18*var(--u))}.v-terminal .keys .btn{min-height:calc(108*var(--u));font-size:calc(42*var(--u));padding:0}.v-terminal .keys .btn:last-child{font-size:calc(30*var(--u))}.v-terminal .dots{gap:calc(26*var(--u))}.v-terminal .dots i{width:calc(40*var(--u));height:calc(40*var(--u));border-width:calc(5*var(--u))}
+.v-terminal .plist{display:grid;grid-template-columns:1fr 1fr;gap:calc(20*var(--u));align-items:stretch}.v-terminal .plist .card{min-height:calc(130*var(--u))}.v-terminal .plist b{font-size:calc(33*var(--u))}
+.v-terminal .pgrid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(36*var(--u))}.v-terminal .pgrid.plain{grid-template-columns:3fr 2fr}
+.v-terminal .pgrid>*{min-height:0;overflow-y:auto;flex-wrap:nowrap}.v-terminal .pgrid>*>*{flex:none}
+.v-terminal .checks:not(.one){grid-template-columns:1fr;gap:calc(9*var(--u))}.v-terminal .check .f{line-height:1.2}.v-terminal .check{min-height:calc(68*var(--u));padding:calc(4*var(--u)) calc(22*var(--u));gap:calc(20*var(--u));border-radius:calc(16*var(--u))}.v-terminal .check input{width:calc(40*var(--u));height:calc(40*var(--u))}.v-terminal .checks.one .check{min-height:calc(88*var(--u))}.v-terminal .check small{font-size:calc(21*var(--u))}.v-terminal .dot{width:calc(16*var(--u));height:calc(16*var(--u))}
+.v-terminal .pgrid .clock{padding:calc(20*var(--u)) calc(24*var(--u)) calc(24*var(--u))}.v-terminal .pgrid .clock .btns{margin-top:calc(18*var(--u));flex-direction:row}.v-terminal .pgrid .clock .btn{flex:1;padding-inline:calc(10*var(--u))}
+.v-terminal .pgrid .big{font-size:calc(104*var(--u))}.v-terminal .pgrid .file{min-height:calc(88*var(--u));padding:calc(12*var(--u)) calc(24*var(--u))}
+.v-terminal .p-proj{gap:calc(18*var(--u));padding-top:0}.v-terminal .p-proj .note{padding:calc(12*var(--u)) calc(26*var(--u))}
+.v-terminal .pgrid>section:has(>.checks){overflow:hidden}.v-terminal .pgrid>section>.checks{flex:0 1 auto;min-height:0;overflow-y:auto}
+.v-terminal .chat{overflow:hidden!important}.v-terminal .chat>*{flex:none}.v-terminal .chat ul{flex:0 1 auto!important;min-height:0;overflow-y:auto;gap:calc(14*var(--u))}.v-terminal .chat li{flex:none;max-width:none;padding:calc(14*var(--u)) calc(20*var(--u));border-left-width:calc(9*var(--u))}.v-terminal .nh .mut,.v-terminal .nh .lnk{font-size:calc(22*var(--u))}
+.v-terminal textarea{max-width:none;font-size:calc(28*var(--u));padding:calc(14*var(--u));margin-top:calc(8*var(--u))}
+.v-terminal dialog{width:calc(860*var(--u));padding:calc(40*var(--u));border-radius:calc(28*var(--u))}.v-terminal dialog.wide{width:calc(1720*var(--u))}.v-terminal dialog form{gap:calc(24*var(--u))}
+.v-terminal #toast{font-size:calc(32*var(--u));padding:calc(24*var(--u)) calc(40*var(--u));bottom:calc(60*var(--u));border-radius:calc(20*var(--u))}
+.v-terminal .simbox p{font-size:calc(24*var(--u))}}
 /* Verwaltung */
 .v-admin #root{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:calc(100dvh - 40px)}.side{border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:4px}.side .logo{margin:0 0 20px 10px;align-self:flex-start}.side button{min-height:48px;padding:0 14px;border:0;border-radius:10px;background:none;color:var(--muted);text-align:left}.side [aria-current]{background:#21315f;color:#fff;font-weight:600}
 .v-admin main{padding:28px 32px;gap:16px;max-width:1200px;width:100%}.v-admin h2{margin-top:8px}.v-admin dialog h2{margin:0}
