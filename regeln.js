@@ -1,5 +1,5 @@
 // VTK-Zeiterfassung: Daten-Regeln. Diese Datei läuft im Browser (Testversion) UND auf dem Server-PC.
-const VERSION = "0.7";
+const VERSION = "0.8";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const MIN = 60000;
 let clockOff = 0;                                              // Abweichung der Geräteuhr zur Server-Uhr
@@ -24,6 +24,10 @@ const running = (s, e) => s.entries.find(x => x.emp === e && x.end == null);
 const last = (s, e, p) => of(s, e, p).reduce((a, x) => !a || x.start >= a.start ? x : a, null);
 function stateOf(s, e, p) { const l = last(s, e, p); return !l ? "none" : of(s, e, p).some(x => x.end == null) ? "run" : l.reason === "pause" ? "pause" : "none"; }
 const paused = (s, e) => s.projects.filter(p => p.status === "open" && stateOf(s, e, p.id) === "pause");
+// Zuteilung: e.projs fehlt = alle Projekte (auch künftige), sonst Liste der erlaubten Projekt-IDs
+const may = (e, p) => !e?.projs || e.projs.includes(p);
+// Offene Projekte, die ein Mitarbeiter sieht. Läuft dort noch seine Zeit, bleibt es zum Ausstempeln sichtbar.
+const openFor = (s, id) => { const e = emp(s, id), r = running(s, id); return s.projects.filter(p => p.status === "open" && (may(e, p.id) || r?.proj === p.id)); };
 const tasksOf = p => (p?.tasks || []).filter(t => !t.gone);              // gone: entfernt, bleibt nur für alte Zeiten erhalten
 const taskNames = (p, ids) => (ids || []).map(i => p?.tasks.find(t => t.id === i)?.name).filter(Boolean).join(", ");
 const curTasks = (s, e, p) => { const ok = tasksOf(proj(s, p)).map(t => t.id); return (last(s, e, p)?.tasks || []).filter(i => ok.includes(i)); };
@@ -55,7 +59,7 @@ const E = error => ({ error });
 const MINE = {                                                 // darf jeder angemeldete Mitarbeiter, immer nur für sich selbst
   start(s, a, w) {
     const e = w.id, P = proj(s, a.p), ok = tasksOf(P).map(t => t.id), tasks = ids(a.tasks).filter(i => ok.includes(i));
-    if (P?.status !== "open") return E("Dieses Projekt ist schon abgeschlossen.");
+    if (P?.status !== "open") return E("Dieses Projekt ist schon abgeschlossen."); if (!may(emp(s, e), P.id)) return E("Dieses Projekt ist dir nicht zugeteilt.");
     const r = running(s, e); if (r && r.proj === P.id) return E("Du bist hier schon eingestempelt.");
     if (ok.length && !tasks.length) return E("Bitte erst mindestens einen Unterpunkt anhaken.");
     if (r) { r.end = now(); r.reason = a.prev === "out" ? "out" : "pause"; if (r.reason === "out") setDone(s, e, r.proj, ids(a.done).filter(i => (r.tasks || []).includes(i))); }
@@ -77,7 +81,7 @@ const MINE = {                                                 // darf jeder ang
     return E("Hier läuft gerade keine Zeit.");
   },
   noteAdd(s, a, w) {
-    const P = proj(s, a.p), text = txt(a.text, 1000); if (!P || (w.role !== "admin" && P.status !== "open")) return E("Dieses Projekt gibt es nicht mehr."); if (!text) return E("Bitte erst eine Notiz eingeben.");
+    const P = proj(s, a.p), text = txt(a.text, 1000); if (!P || (w.role !== "admin" && !openFor(s, w.id).includes(P))) return E("Dieses Projekt ist dir nicht zugeteilt oder schon abgeschlossen."); if (!text) return E("Bitte erst eine Notiz eingeben.");
     (P.chat ||= []).forEach(n => { if (n.emp && n.c == null) n.c = colorOf(s, n.emp); });
     P.chat.push({ id: uid(), emp: w.role === "admin" ? null : w.id, c: w.role === "admin" ? null : colorOf(s, w.id), name: w.role === "admin" ? "Admin" : emp(s, w.id).name, at: nowMs(), text });
   },
@@ -104,17 +108,22 @@ const ADMIN = {
     const old = P.tasks, used = new Set(en.flatMap(e => e.tasks || []));
     P.tasks = [...l.map(t => ({ ...(old.find(o => o.id === t.id) || { id: uid() }), name: t.name })), ...old.filter(o => !keep.includes(o.id) && used.has(o.id)).map(o => ({ ...o, gone: true }))];
   },
+  projStaff(s, a) {                                            // Zuteilung vom Projekt aus. Wer alle Projekte hat, bleibt unverändert
+    const P = proj(s, a.p), l = ids(a.emps); if (!P) return E("Dieses Projekt gibt es nicht mehr.");
+    s.employees.forEach(e => { if (!e.projs) return; e.projs = e.projs.filter(i => i !== P.id); if (l.includes(e.id)) e.projs.push(P.id); });
+  },
   tplSet(s, a) { const l = (Array.isArray(a.list) ? a.list : []).map(n => ({ name: txt(n, 60) })).filter(t => t.name).slice(0, 60), er = dupeName(l); if (er) return E(er); s.tpl = l.map(t => t.name); },
   taskDone(s, a) { const t = proj(s, a.p)?.tasks.find(t => t.id === a.t); if (!t) return E("Diesen Unterpunkt gibt es nicht mehr."); if (t.done) delete t.done; else t.done = { by: "Admin", at: nowMs() }; },
   empSave(s, a) {
     const name = txt(a.name, 60), chip = txt(a.chip, 20), active = a.active === true, id = a.id ? String(a.id) : null, x = id && emp(s, id);
     if (id && !x) return E("Diesen Mitarbeiter gibt es nicht mehr."); if (!name) return E("Bitte einen Namen eingeben.");
+    const projs = Array.isArray(a.projs) ? ids(a.projs).filter(i => proj(s, i)) : null;
     if (a.code ? !/^\d{4}$/.test(a.code) : !id) return E("Der Code muss aus 4 Ziffern bestehen.");
     if (chip && s.employees.some(x => x.id !== id && x.chip === chip)) return E("Dieser Chip gehört schon zu einem anderen Mitarbeiter.");
     if (s.employees.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) return E("Diesen Namen gibt es schon.");
     if (id && !active && running(s, id)) return E("Dieser Mitarbeiter ist noch eingestempelt. Bitte erst die laufende Zeit beenden.");
-    if (x) { Object.assign(x, { name, chip, active }); return { id }; }
-    const n = { id: uid(), name, chip, active }; s.employees.push(n); return { id: n.id };
+    if (x) { Object.assign(x, { name, chip, active }); if (projs) x.projs = projs; else delete x.projs; return { id }; }
+    const n = { id: uid(), name, chip, active, ...(projs && { projs }) }; s.employees.push(n); return { id: n.id };
   },
   entrySave(s, a) {
     const e = a.id ? s.entries.find(x => x.id === a.id) : null; if (a.id && !e) return E("Diese Zeit gibt es nicht mehr.");
@@ -137,4 +146,4 @@ function runOp(s, name, args, who) {
   const f = Object.hasOwn(MINE, name) && (!adm || name.startsWith("note")) ? MINE[name] : adm && Object.hasOwn(ADMIN, name) ? ADMIN[name] : null;
   return f ? f(s, a, who) || {} : E("Das ist hier nicht erlaubt.");
 }
-if (typeof module !== "undefined") module.exports = { VERSION, STANDARD, uid, now, nowMs, dayKey, emp, proj, of, running, stateOf, tasksOf, taskState, runOp };
+if (typeof module !== "undefined") module.exports = { VERSION, STANDARD, uid, now, nowMs, dayKey, emp, proj, of, running, stateOf, tasksOf, taskState, openFor, runOp };

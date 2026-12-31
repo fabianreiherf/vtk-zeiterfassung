@@ -65,10 +65,10 @@ function whoIs(q, local, view, token) {
 function viewState(w) {
   if (w.role === "admin") return { tpl: S.tpl, projects: S.projects, entries: S.entries, employees: S.employees.map(e => ({ ...e, phones: K.sessions.filter(x => x.role === "emp" && x.id === e.id && x.until > Date.now()).length })) };
   if (w.role === "terminal") return { projects: [], entries: [], employees: S.employees.filter(e => e.active).map(names) };
-  const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj));
+  const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj)), vis = new Set(R.openFor(S, w.id).map(p => p.id)), ich = R.emp(S, w.id);
   return {
-    entries: mine, employees: [names(R.emp(S, w.id))],
-    projects: S.projects.filter(p => p.status === "open" || used.has(p.id)).map(p => p.status === "open" ? { ...p, tasks: p.tasks.map(t => ({ ...t, st: R.taskState(S, p, t) })) } : { id: p.id, name: p.name, type: p.type, status: p.status, tasks: p.tasks.map(t => ({ id: t.id, name: t.name })), files: [], chat: [] }),
+    entries: mine, employees: [{ ...names(ich), ...(ich.projs && { projs: ich.projs }) }],
+    projects: S.projects.filter(p => vis.has(p.id) || used.has(p.id)).map(p => vis.has(p.id) ? { ...p, tasks: p.tasks.map(t => ({ ...t, st: R.taskState(S, p, t) })) } : { id: p.id, name: p.name, type: p.type, status: p.status, tasks: p.tasks.map(t => ({ id: t.id, name: t.name })), files: [], chat: [] }),
   };
 }
 const names = e => ({ id: e.id, name: e.name, active: e.active });
@@ -108,7 +108,7 @@ async function handle(q, a, u, local) {
       return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local } : {} });
     }
     if (p.startsWith("datei/")) {
-      const id = p.slice(6), P = w && w.role !== "terminal" && S.projects.find(x => (adm || x.status === "open") && x.files.some(f => f.id === id)), f = P?.files.find(f => f.id === id), z = path.join(FILES, f ? f.id : "-"); if (!f || !/^\w+$/.test(id) || !fs.existsSync(z)) return send(a, 404, { error: "Die Datei gibt es nicht." });
+      const id = p.slice(6), P = w && w.role !== "terminal" && (adm ? S.projects : R.openFor(S, w.id)).find(x => x.files.some(f => f.id === id)), f = P?.files.find(f => f.id === id), z = path.join(FILES, f ? f.id : "-"); if (!f || !/^\w+$/.test(id) || !fs.existsSync(z)) return send(a, 404, { error: "Die Datei gibt es nicht." });
       const inline = Object.values(MIME).includes(f.mime);
       a.writeHead(200, { "Content-Type": inline ? f.mime : "application/octet-stream", "Content-Length": fs.statSync(z).size, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16))}`, "Cache-Control": "private, no-store", "Content-Security-Policy": "frame-ancestors 'self'" });
       return fs.createReadStream(z).on("error", () => a.destroy()).pipe(a);

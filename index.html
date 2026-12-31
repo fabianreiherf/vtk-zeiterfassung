@@ -13,21 +13,21 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
 
-<script src="modus.js?v=0.7"></script>
-<link rel="stylesheet" href="style.css?v=0.7">
+<script src="modus.js?v=0.8"></script>
+<link rel="stylesheet" href="style.css?v=0.8">
 </head>
 <body class="v-home">
 <main class="stack">
 <img class="logo" src="logo.png" alt="VTK Veranstaltungstechnik Koch">
-<h1>Zeiterfassung, Testversion 0.7</h1>
+<h1>Zeiterfassung, Testversion 0.8</h1>
 <p class="mut">Alle Namen und Zeiten sind Beispiele. Die Daten liegen nur auf diesem Gerät. Was du am Handy stempelst, erscheint also noch nicht am PC. Auf demselben Gerät hängen alle drei Ansichten zusammen.</p>
 <a class="card row" href="terminal.html"><span class="f"><b>Terminal</b><span class="mut">Torsteuerung und Zeiterfassung im Lager</span></span><span class="lnk">Öffnen</span></a>
 <a class="card row" href="app.html"><span class="f"><b>Mitarbeiter-App</b><span class="mut">Für das eigene Handy, z. B. Ben mit Code 2222</span></span><span class="lnk">Öffnen</span></a>
 <a class="card row" href="admin.html"><span class="f"><b>Verwaltung</b><span class="mut">Projekte, Mitarbeiter, Auswertung. In der Testversion ohne Passwort.</span></span><span class="lnk">Öffnen</span></a>
 <button class="lnk" id="rs">Beispieldaten zurücksetzen</button>
 </main>
-<script src="regeln.js?v=0.7"></script>
-<script src="core.js?v=0.7"></script>
+<script src="regeln.js?v=0.8"></script>
+<script src="core.js?v=0.8"></script>
 <script>$("#rs").onclick = async () => { if (await ask("Beispieldaten zurücksetzen?", "Alles, was du auf diesem Gerät getestet hast, wird gelöscht.", [["yes", "Zurücksetzen", "st"]]) === "yes") { store.reset(); toast("Zurückgesetzt"); } };</script>
 </body>
 </html>
