@@ -21,6 +21,23 @@ function Pruefe($datei, $soll) {
   if ($ist -ne $soll) { throw "Die Datei $(Split-Path $datei -Leaf) ist nicht in Ordnung (Prüfsumme). Bitte in 10 Minuten noch einmal versuchen." }
 }
 
+# Ist der Port frei? Erkennt auch von Windows gesperrte Ports
+function Frei($port) {
+  $l = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Any, $port)
+  $l.ExclusiveAddressUse = $true
+  try { $l.Start(); return $true } catch { return $false } finally { $l.Stop() }
+}
+function PortWahl($wunsch, $ausser) {
+  foreach ($p in @($wunsch) + (8090..8120)) { if ($p -ne $ausser -and (Frei $p)) { return $p } }
+  throw 'Es wurde kein freier Port gefunden.'
+}
+# Antwortet der Server? 127.0.0.1 statt localhost, weil Windows sonst zuerst vergeblich IPv6 versucht
+function Antwortet($port) {
+  try { $q = [Net.WebRequest]::Create("http://127.0.0.1:$port/terminal.html"); $q.Proxy = $null; $q.Timeout = 5000; $a = $q.GetResponse(); $ok = [int]$a.StatusCode -eq 200; $a.Close(); return $ok }
+  catch { return $false }
+}
+
+$portNetz = 8080; $portLokal = 8081
 try {
   $ich = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   if (-not $ich.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Bitte INSTALLIEREN.bat mit Rechtsklick "Als Administrator ausführen" starten.' }
@@ -64,6 +81,18 @@ try {
   & icacls.exe $Ziel /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /T /C /Q | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Die Rechte für den Ordner konnten nicht gesetzt werden.' }
 
+  # Belegt ein anderes Programm die Ports, wird auf freie ausgewichen
+  $cfgDatei = "$Ziel\daten\einstellungen.json"
+  $cfg = if (Test-Path $cfgDatei) { [IO.File]::ReadAllText($cfgDatei) | ConvertFrom-Json } else { New-Object PSObject }
+  if ($cfg.portNetz) { $portNetz = [int]$cfg.portNetz }
+  if ($cfg.portLokal) { $portLokal = [int]$cfg.portLokal }
+  $portNetz = PortWahl $portNetz 0
+  $portLokal = PortWahl $portLokal $portNetz
+  $cfg | Add-Member -NotePropertyName portNetz -NotePropertyValue $portNetz -Force
+  $cfg | Add-Member -NotePropertyName portLokal -NotePropertyValue $portLokal -Force
+  [IO.File]::WriteAllText($cfgDatei, ($cfg | ConvertTo-Json))
+  if ($portNetz -ne 8080 -or $portLokal -ne 8081) { Write-Host "Die üblichen Ports sind belegt, benutzt werden $portNetz und $portLokal." -ForegroundColor Yellow }
+
   Schritt 'Autostart einrichten'
   # Läuft unter dem eingeschränkten Konto "Lokaler Dienst", auch wenn niemand angemeldet ist
   $aktion = New-ScheduledTaskAction -Execute "$Ziel\node.exe" -Argument 'starter.js' -WorkingDirectory $Ziel
@@ -71,9 +100,8 @@ try {
   $konto  = New-ScheduledTaskPrincipal -UserId 'LOCALSERVICE' -LogonType ServiceAccount
   $regeln = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
   Register-ScheduledTask -TaskName $Aufgabe -Action $aktion -Trigger $start -Principal $konto -Settings $regeln -Force | Out-Null
-  if (-not (Get-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -ErrorAction SilentlyContinue)) {
-    New-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private -RemoteAddress LocalSubnet | Out-Null
-  }
+  Get-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  New-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -Direction Inbound -Protocol TCP -LocalPort $portNetz -Action Allow -Profile Private -RemoteAddress LocalSubnet | Out-Null
   Start-ScheduledTask -TaskName $Aufgabe
 
   Schritt 'Verknüpfungen anlegen'
@@ -83,30 +111,35 @@ try {
   $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
   $auto    = Join-Path ([Environment]::GetFolderPath('CommonStartup')) 'VTK Terminal.lnk'
   if ($edge) {
-    Link "$desktop\VTK Verwaltung.lnk" '--app=http://localhost:8081/admin.html'
-    Link "$desktop\VTK Terminal.lnk"   '--app=http://localhost:8081/terminal.html'
-    if ($terminal) { Link $auto '--kiosk http://localhost:8081/terminal.html --edge-kiosk-type=fullscreen --no-first-run' }
+    Link "$desktop\VTK Verwaltung.lnk" "--app=http://127.0.0.1:$portLokal/admin.html"
+    Link "$desktop\VTK Terminal.lnk"   "--app=http://127.0.0.1:$portLokal/terminal.html"
+    if ($terminal) { Link $auto "--kiosk http://127.0.0.1:$portLokal/terminal.html --edge-kiosk-type=fullscreen --no-first-run" }
     elseif (Test-Path $auto) { Remove-Item $auto }
   } else { Write-Host 'Microsoft Edge wurde nicht gefunden, es gibt keine Verknüpfungen.' -ForegroundColor Yellow }
   if ($terminal) { & powercfg.exe /change standby-timeout-ac 0; & powercfg.exe /change hibernate-timeout-ac 0 }
 
   Schritt 'Prüfen'
   $laeuft = $false
-  for ($i = 0; $i -lt 30 -and -not $laeuft; $i++) {
-    try { $laeuft = (Invoke-WebRequest 'http://localhost:8081/terminal.html' -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { Start-Sleep -Seconds 1 }
-  }
-  if (-not $laeuft) { throw "Der Server antwortet nicht. Näheres steht in $Ziel\daten\server.log" }
+  for ($i = 0; $i -lt 45 -and -not $laeuft; $i++) { $laeuft = Antwortet $portLokal; if (-not $laeuft) { Start-Sleep -Seconds 1 } }
+  if (-not $laeuft) { throw 'Der Server antwortet nicht.' }
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 
   $ip = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1
   Write-Host ''
   Write-Host 'Fertig. Der Server läuft und startet mit Windows.' -ForegroundColor Green
   Write-Host 'Als Nächstes öffnet sich die Verwaltung. Lege dort dein Admin-Passwort fest.'
-  Write-Host "Adresse für Handys im selben WLAN: http://${ip}:8080"
-  Start-Process 'http://localhost:8081/admin.html'
+  Write-Host "Adresse für Handys im selben WLAN: http://${ip}:$portNetz"
+  Start-Process "http://127.0.0.1:$portLokal/admin.html"
 }
 catch {
   Write-Host ''
   Write-Host "Es hat nicht geklappt: $($_.Exception.Message)" -ForegroundColor Red
+  # Bericht zum Weiterschicken, ohne Namen, Zeiten oder Passwörter
+  $b = @("Fehler: $($_.Exception.Message)", "Zeile: $($_.InvocationInfo.ScriptLineNumber)", "Windows: $([Environment]::OSVersion.Version)", "Ports: $portNetz / $portLokal")
+  try { $b += "Aufgabe: $((Get-ScheduledTask -TaskName $Aufgabe).State), Ergebnis $((Get-ScheduledTaskInfo -TaskName $Aufgabe).LastTaskResult)" } catch { $b += 'Aufgabe: nicht vorhanden' }
+  try { $b += "Node-Prozesse: $(@(Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Ziel\node.exe" }).Count)" } catch { }
+  if (Test-Path "$Ziel\daten\server.log") { $b += 'Protokoll:'; $b += Get-Content "$Ziel\daten\server.log" -Tail 15 -Encoding UTF8 } else { $b += 'Protokoll: keine Datei' }
+  $b | ForEach-Object { Write-Host $_ }
+  try { $bericht = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'VTK-Fehlerbericht.txt'; $b | Out-File $bericht -Encoding UTF8; Write-Host "Der Bericht liegt auch auf dem Desktop: VTK-Fehlerbericht.txt" -ForegroundColor Yellow } catch { }
 }
 Read-Host 'Mit Enter schließen' | Out-Null
