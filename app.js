@@ -1,9 +1,13 @@
 // Ansicht: App für Mitarbeiter
 const root = $("#root"), MEKEY = "vtk-zeit-ich";
-let me = null, tab = "home", cur = null; try { me = localStorage.getItem(MEKEY); } catch (x) {}
+let me = null, tab = "home", cur = null; if (!SERVER) try { me = localStorage.getItem(MEKEY); } catch (x) {}
+whoami = () => ({ role: "emp", id: me });
 const setMe = v => { me = v; try { v ? localStorage.setItem(MEKEY, v) : localStorage.removeItem(MEKEY); } catch (x) {} };
 const go = (t, c = null) => { tab = t; cur = c; pick.p = null; draft = ""; render(); scrollTo(0, 0); };
 render = () => {
+  if (SERVER) { me = srv.me; if (!srv.s) {
+    if (!srv.need || $("#kp")) return;
+    root.innerHTML = `<header class="bar">${logo}</header><main><h1>Handy verbinden</h1><p class="mut">Gib den Verbindungscode ein, den du vom Admin bekommst. Danach bleibt die App auf deinen Namen angemeldet.</p><form id="kp" class="stack"><label>Verbindungscode<input name="c" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><button class="btn pri">Verbinden</button></form></main>`; return; } }
   const s = store.get(), who = me && emp(s, me);
   if (!who || !who.active) {
     if (me) setMe(null); if ($("#lg")) return;
@@ -22,14 +26,14 @@ render = () => {
     h = `<h1>Meine Zeiten</h1>${days.map(k => { const d = l.filter(e => dayKey(e.start) === k), ps = [...new Set(d.map(e => e.proj))]; return `<section class="card stack"><div class="row"><b class="f">${dayName(d[0].start)}</b><b>${live(s, d)}</b></div>${ps.map(p => `<div>${esc(proj(s, p)?.name)}<div class="mut">${d.filter(e => e.proj === p).sort((a, b) => a.start - b.start).map(span).join(" · ")}</div></div>`).join("")}</section>`; }).join("") || '<p class="mut">Noch keine Zeiten gestempelt.</p>'}`; }
   root.innerHTML = `<header class="bar">${logo}<div class="mut">${esc(who.name)} <button class="btn sm" data-tab="logout">Abmelden</button></div></header><main class="stack">${h}</main><nav class="tabs">${[["home", "Start"], ["list", "Projekte"], ["times", "Meine Zeiten"]].map(([t, n]) => `<button data-tab="${t}" ${t === tab || (t === "list" && tab === "proj") ? 'aria-current="page"' : ""}>${n}</button>`).join("")}</nav>`;
 };
-root.addEventListener("submit", e => { e.preventDefault(); const f = e.target, x = emp(store.get(), f.n.value); if (x && x.code === f.c.value) { setMe(x.id); go("home"); } else { f.c.value = ""; toast("Der Code stimmt nicht.", true); } });
+root.addEventListener("submit", async e => { e.preventDefault(); const f = e.target; if (SERVER) { if (say(await api("handy/verbinden", { code: f.c.value }))) { go("home"); srv.pull(true); } return; } const x = emp(store.get(), f.n.value); if (x && x.code === f.c.value) { setMe(x.id); go("home"); } else { f.c.value = ""; toast("Der Code stimmt nicht.", true); } });
 root.addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
   onNote(b, cur, me);
-  if (d.tab === "logout") { setMe(null); go("home"); } else if (d.tab) go(d.tab);
+  if (d.tab === "logout") { if (SERVER) { if (await ask("Handy abmelden?", "Zum Anmelden brauchst du danach einen neuen Verbindungscode vom Admin.", [["yes", "Abmelden", "st"]]) !== "yes") return; await api("abmelden", { a: 1 }); return srv.pull(true); } setMe(null); go("home"); } else if (d.tab) go(d.tab);
   if (d.proj) go("proj", d.proj);
   if (d.do) { if (await stamp(d.do, me, b.closest("[data-p]")?.dataset.p || cur) && d.do === "start") go("home"); }
   if (d.file) showFile(proj(store.get(), cur).files.find(f => f.id === d.file), true);
 });
 root.addEventListener("change", e => onCheck(e, me));
-render();
+boot();

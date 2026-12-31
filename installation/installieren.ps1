@@ -1,0 +1,112 @@
+﻿# VTK-Zeiterfassung: Installation auf dem Windows-PC. Start über INSTALLIEREN.bat
+# Lädt Node.js (nodejs.org) und das Programm (GitHub), prüft beide und richtet den Autostart ein.
+# Ein zweiter Start aktualisiert die Installation. Der Ordner "daten" bleibt dabei immer unberührt.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$Ziel    = 'C:\VTK-Zeiterfassung'
+$Quelle  = 'https://raw.githubusercontent.com/fabianreiherf/vtk-zeiterfassung/main/'
+$NodeUrl = 'https://nodejs.org/dist/latest-v24.x/'
+$Aufgabe = 'VTK-Zeiterfassung Server'
+
+function Schritt($t) { Write-Host ''; Write-Host "== $t" -ForegroundColor Cyan }
+function Lade($url, $datei) {
+  for ($i = 1; ; $i++) {
+    try { Invoke-WebRequest -Uri $url -OutFile $datei -UseBasicParsing; return }
+    catch { if ($i -ge 3) { throw "Download fehlgeschlagen: $url ($($_.Exception.Message))" }; Start-Sleep -Seconds 3 }
+  }
+}
+function Pruefe($datei, $soll) {
+  $ist = (Get-FileHash -Path $datei -Algorithm SHA256).Hash
+  if ($ist -ne $soll) { throw "Die Datei $(Split-Path $datei -Leaf) ist nicht in Ordnung (Prüfsumme). Bitte in 10 Minuten noch einmal versuchen." }
+}
+
+try {
+  $ich = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+  if (-not $ich.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Bitte INSTALLIEREN.bat mit Rechtsklick "Als Administrator ausführen" starten.' }
+  if (-not [Environment]::Is64BitOperatingSystem) { throw 'Es wird ein 64-Bit-Windows gebraucht.' }
+
+  Write-Host 'VTK-Zeiterfassung wird eingerichtet.' -ForegroundColor Green
+  $antwort = Read-Host 'Ist das der PC, der als Terminal im Lager hängt? (J/N, zum Ausprobieren N)'
+  $terminal = $antwort -match '^[jJ]'
+
+  Schritt 'Dateien laden'
+  $tmp = Join-Path $env:TEMP ('vtk-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path "$tmp\programm" -Force | Out-Null
+  Lade ($NodeUrl + 'SHASUMS256.txt') "$tmp\summen.txt"
+  $zeile = Get-Content "$tmp\summen.txt" | Where-Object { $_ -match '\swin-x64/node\.exe$' } | Select-Object -First 1
+  if (-not $zeile) { throw 'Die Prüfsumme von Node.js wurde nicht gefunden.' }
+  Lade ($NodeUrl + 'win-x64/node.exe') "$tmp\node.exe"
+  Pruefe "$tmp\node.exe" (($zeile -split '\s+')[0])
+  if ((Get-AuthenticodeSignature "$tmp\node.exe").Status -ne 'Valid') { throw 'Die Signatur von Node.js ist nicht gültig.' }
+
+  Lade ($Quelle + 'version.json') "$tmp\version.json"
+  $info = Get-Content "$tmp\version.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($d in $info.files.PSObject.Properties) {
+    if ($d.Name -notmatch '^[\w-][\w.-]*$') { throw 'Unerlaubter Dateiname.' }
+    Lade ($Quelle + $d.Name) "$tmp\programm\$($d.Name)"
+    Pruefe "$tmp\programm\$($d.Name)" $d.Value
+  }
+  Write-Host "Version $($info.version) geladen und geprüft."
+
+  Schritt 'Installieren'
+  if (Get-ScheduledTask -TaskName $Aufgabe -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $Aufgabe
+    Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Ziel\node.exe" } | Stop-Process -Force
+    Start-Sleep -Seconds 2
+  }
+  New-Item -ItemType Directory -Path "$Ziel\daten" -Force | Out-Null
+  if (Test-Path "$Ziel\programm") { Remove-Item "$Ziel\programm" -Recurse -Force }
+  Copy-Item "$tmp\programm" "$Ziel\programm" -Recurse
+  Copy-Item "$tmp\programm\starter.js" "$Ziel\starter.js" -Force
+  Copy-Item "$tmp\node.exe" "$Ziel\node.exe" -Force
+  # Nur Administratoren, System und das Dienstkonto dürfen in den Ordner (Personaldaten)
+  & icacls.exe $Ziel /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /T /C /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Die Rechte für den Ordner konnten nicht gesetzt werden.' }
+
+  Schritt 'Autostart einrichten'
+  # Läuft unter dem eingeschränkten Konto "Lokaler Dienst", auch wenn niemand angemeldet ist
+  $aktion = New-ScheduledTaskAction -Execute "$Ziel\node.exe" -Argument 'starter.js' -WorkingDirectory $Ziel
+  $start  = New-ScheduledTaskTrigger -AtStartup
+  $konto  = New-ScheduledTaskPrincipal -UserId 'LOCALSERVICE' -LogonType ServiceAccount
+  $regeln = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+  Register-ScheduledTask -TaskName $Aufgabe -Action $aktion -Trigger $start -Principal $konto -Settings $regeln -Force | Out-Null
+  if (-not (Get-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private -RemoteAddress LocalSubnet | Out-Null
+  }
+  Start-ScheduledTask -TaskName $Aufgabe
+
+  Schritt 'Verknüpfungen anlegen'
+  $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  $shell = New-Object -ComObject WScript.Shell
+  function Link($pfad, $argumente) { $l = $shell.CreateShortcut($pfad); $l.TargetPath = $edge; $l.Arguments = $argumente; $l.Save() }
+  $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+  $auto    = Join-Path ([Environment]::GetFolderPath('CommonStartup')) 'VTK Terminal.lnk'
+  if ($edge) {
+    Link "$desktop\VTK Verwaltung.lnk" '--app=http://localhost:8081/admin.html'
+    Link "$desktop\VTK Terminal.lnk"   '--app=http://localhost:8081/terminal.html'
+    if ($terminal) { Link $auto '--kiosk http://localhost:8081/terminal.html --edge-kiosk-type=fullscreen --no-first-run' }
+    elseif (Test-Path $auto) { Remove-Item $auto }
+  } else { Write-Host 'Microsoft Edge wurde nicht gefunden, es gibt keine Verknüpfungen.' -ForegroundColor Yellow }
+  if ($terminal) { & powercfg.exe /change standby-timeout-ac 0; & powercfg.exe /change hibernate-timeout-ac 0 }
+
+  Schritt 'Prüfen'
+  $laeuft = $false
+  for ($i = 0; $i -lt 30 -and -not $laeuft; $i++) {
+    try { $laeuft = (Invoke-WebRequest 'http://localhost:8081/terminal.html' -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { Start-Sleep -Seconds 1 }
+  }
+  if (-not $laeuft) { throw "Der Server antwortet nicht. Näheres steht in $Ziel\daten\server.log" }
+  Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+
+  $ip = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1
+  Write-Host ''
+  Write-Host 'Fertig. Der Server läuft und startet mit Windows.' -ForegroundColor Green
+  Write-Host 'Als Nächstes öffnet sich die Verwaltung. Lege dort dein Admin-Passwort fest.'
+  Write-Host "Adresse für Handys im selben WLAN: http://${ip}:8080"
+  Start-Process 'http://localhost:8081/admin.html'
+}
+catch {
+  Write-Host ''
+  Write-Host "Es hat nicht geklappt: $($_.Exception.Message)" -ForegroundColor Red
+}
+Read-Host 'Mit Enter schließen' | Out-Null

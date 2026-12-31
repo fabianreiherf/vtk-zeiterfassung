@@ -1,0 +1,190 @@
+// VTK-Zeiterfassung: Server für den Terminal-PC. Braucht nur Node.js, keine weiteren Pakete.
+// Zwei Eingänge:  LOKAL (nur dieser PC, 127.0.0.1): Terminal und Verwaltung
+//                 NETZ  (WLAN bzw. später Tunnel):   Handy-App und Verwaltung
+"use strict";
+const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const R = require("./regeln.js");
+const PROG = __dirname, ROOT = process.env.VTK_ORDNER || path.dirname(PROG), DATA = path.join(ROOT, "daten"), FILES = path.join(DATA, "dateien"), BACK = path.join(DATA, "sicherung");
+for (const d of [DATA, FILES, BACK]) fs.mkdirSync(d, { recursive: true });
+const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (x) { if (x.code === "ENOENT") return d; throw x; } };
+function writeSafe(f, o) {                    // erst daneben schreiben, dann tauschen: kein halber Stand bei Stromausfall
+  const t = f + ".neu", h = fs.openSync(t, "w"); try { fs.writeSync(h, JSON.stringify(o)); fs.fsyncSync(h); } finally { fs.closeSync(h); } fs.renameSync(t, f);
+}
+const CFG = { portNetz: 8080, portLokal: 8081, netz: true, sicherungsOrdner: "", ...readJson(path.join(DATA, "einstellungen.json"), {}) };
+const F_STATE = path.join(DATA, "daten.json"), F_ACC = path.join(DATA, "konten.json");
+let S, K, ver = 1; const START = crypto.randomBytes(4).toString("hex");
+function loadOr(f, fresh, check) {
+  try { const o = readJson(f, null); if (!o) return fresh; if (!check(o)) throw new Error("unvollständig"); return o; }
+  catch (x) {                                  // beschädigt: nie überschreiben, sondern beiseitelegen und letzte Sicherung nehmen
+    console.error(`${path.basename(f)} ist beschädigt: ${x.message}`); fs.renameSync(f, `${f}.defekt-${Date.now()}`);
+    for (const d of fs.readdirSync(BACK).sort().reverse()) try { const o = readJson(path.join(BACK, d, path.basename(f)), null); if (o && check(o)) { console.error("Sicherung geladen: " + d); return o; } } catch (y) {}
+    throw new Error("Keine brauchbare Sicherung gefunden. Bitte den Ordner daten prüfen.");
+  }
+}
+S = loadOr(F_STATE, { tpl: [...R.STANDARD], employees: [], projects: [], entries: [], log: [] }, o => Array.isArray(o.employees) && Array.isArray(o.projects) && Array.isArray(o.entries));
+K = loadOr(F_ACC, { admin: null, pins: {}, sessions: [] }, o => o.pins && Array.isArray(o.sessions));
+const saveK = () => writeSafe(F_ACC, K);
+
+// ---------- Sicherung: ein Ordner je Tag (stündlich aufgefrischt), 30 Tage ----------
+let lastBackup = fs.readdirSync(BACK).sort().pop() || "", backAt = 0;
+function backup() {
+  const d = R.dayKey(Date.now()); if (!fs.existsSync(F_STATE)) return;
+  try {
+    if (lastBackup !== d || Date.now() - backAt > 3500e3) {
+      const z = path.join(BACK, d); fs.mkdirSync(z, { recursive: true }); for (const f of [F_STATE, F_ACC]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(z, path.basename(f))); lastBackup = d; backAt = Date.now();
+      for (const o of fs.readdirSync(BACK).sort().slice(0, -30)) fs.rmSync(path.join(BACK, o), { recursive: true, force: true });
+      if (CFG.sicherungsOrdner && fs.existsSync(CFG.sicherungsOrdner)) fs.cpSync(DATA, path.join(CFG.sicherungsOrdner, "VTK-Zeiterfassung"), { recursive: true, filter: q => !q.endsWith(".log") });
+    }
+  } catch (x) { console.error("Sicherung fehlgeschlagen: " + x.message); }
+}
+backup(); setInterval(backup, 3600e3).unref();
+
+// ---------- Anmeldung ----------
+const sha = t => crypto.createHash("sha256").update(t).digest("hex"), rnd = n => crypto.randomBytes(n).toString("base64url");
+const hashPw = p => { const s = crypto.randomBytes(16); return s.toString("hex") + ":" + crypto.scryptSync(p, s, 32).toString("hex"); };
+const okPw = (p, h) => { if (!h) return false; const [s, x] = h.split(":"); return crypto.timingSafeEqual(crypto.scryptSync(p, Buffer.from(s, "hex"), 32), Buffer.from(x, "hex")); };
+const fails = new Map();                       // Fehlversuche: ab 5 wird gesperrt, jedes Mal doppelt so lange, höchstens 15 Minuten
+const lockedFor = k => { const f = fails.get(k); return f && f.till > Date.now() ? Math.ceil((f.till - Date.now()) / 1000) : 0; };
+const failed = k => { const f = fails.get(k) || { n: 0, till: 0 }; f.n++; if (f.n >= 5) f.till = Date.now() + Math.min(900, 30 * 2 ** (f.n - 5)) * 1000; fails.set(k, f); };
+const lockMsg = s => ({ error: `Zu viele Versuche. Bitte ${s > 90 ? Math.ceil(s / 60) + " Minuten" : s + " Sekunden"} warten.` });
+const pairs = new Map(), term = new Map(), ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // Verbindungscodes und Terminal-Sitzungen, nur im Arbeitsspeicher
+let pairTry = { t: 0, n: 0 };
+const cookies = q => Object.fromEntries((q.headers.cookie || "").split(/; */).map(c => { const i = c.indexOf("="); return [c.slice(0, i), c.slice(i + 1)]; }));
+const DAY = 864e5;
+function session(role, id) { const t = rnd(32); K.sessions = K.sessions.filter(x => x.until > Date.now()); K.sessions.push({ h: sha(t), role, id, until: Date.now() + (role === "admin" ? 30 : 400) * DAY }); saveK(); return t; }
+function setCookie(q, a, name, val, days) { a.setHeader("Set-Cookie", `${name}=${val}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${days * 86400}${q.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`); }
+const findS = (q, name, role) => { const t = cookies(q)[name]; if (!t) return null; const h = sha(t); return K.sessions.find(x => x.h === h && x.role === role && x.until > Date.now()) || null; };
+// Wer fragt an? Ansicht "terminal" gibt es nur am lokalen Eingang
+function whoIs(q, local, view, token) {
+  if (view === "admin") return findS(q, "vtk_admin", "admin") ? { role: "admin" } : null;
+  if (view === "app") { const s = findS(q, "vtk_handy", "emp"), e = s && R.emp(S, s.id); return e?.active ? { role: "emp", id: e.id } : null; }
+  if (view === "terminal" && local) { const t = token && term.get(token); if (t && t.till > Date.now() && R.emp(S, t.id)?.active) { t.till = Date.now() + 10 * 60000; return { role: "emp", id: t.id }; } return { role: "terminal" }; }
+  return null;
+}
+// Jeder bekommt nur, was er sehen darf
+function viewState(w) {
+  if (w.role === "admin") return { tpl: S.tpl, projects: S.projects, entries: S.entries, employees: S.employees.map(e => ({ ...e, phones: K.sessions.filter(x => x.role === "emp" && x.id === e.id && x.until > Date.now()).length })) };
+  if (w.role === "terminal") return { projects: [], entries: [], employees: S.employees.filter(e => e.active).map(names) };
+  const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj));
+  return {
+    entries: mine, employees: [names(R.emp(S, w.id))],
+    projects: S.projects.filter(p => p.status === "open" || used.has(p.id)).map(p => p.status === "open" ? { ...p, tasks: p.tasks.map(t => ({ ...t, st: R.taskState(S, p, t) })) } : { id: p.id, name: p.name, type: p.type, status: p.status, tasks: p.tasks.map(t => ({ id: t.id, name: t.name })), files: [], chat: [] }),
+  };
+}
+const names = e => ({ id: e.id, name: e.name, active: e.active });
+
+// ---------- Updates über GitHub ----------
+const UP = process.env.VTK_UPDATE_URL || "https://raw.githubusercontent.com/fabianreiherf/vtk-zeiterfassung/main/", NEU = path.join(ROOT, "programm-neu");
+let neu = "", updating = false; const num = v => String(v).split(".").map(Number), newer = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+const load = async f => { const r = await fetch(UP + f, { cache: "no-store", signal: AbortSignal.timeout(30000) }); if (!r.ok) throw new Error(`${f}: ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
+async function checkUpdate() { const m = JSON.parse(await load("version.json")); const v = String(m.version); if ((newer(v, R.VERSION) ? v : "") !== neu) { neu = newer(v, R.VERSION) ? v : ""; ver++; } return m; }
+async function fetchUpdate() {
+  const m = await checkUpdate(); if (!neu) throw new Error("Es gibt keine neuere Version.");
+  fs.rmSync(NEU, { recursive: true, force: true });
+  for (const [f, h] of Object.entries(m.files)) {
+    if (!/^[\w-][\w.-]*(\/[\w-][\w.-]*)*$/.test(f)) throw new Error("Unerlaubter Dateiname im Update.");
+    const b = await load(f); if (crypto.createHash("sha256").update(b).digest("hex") !== h) throw new Error("Das Update ist gerade unvollständig. Bitte in 10 Minuten noch einmal versuchen.");
+    const z = path.join(NEU, f); fs.mkdirSync(path.dirname(z), { recursive: true }); fs.writeFileSync(z, b);
+  }
+  if (!fs.existsSync(path.join(NEU, "server.js"))) throw new Error("Das Update ist unvollständig.");
+}
+if (!process.env.VTK_KEIN_UPDATE) { setTimeout(() => checkUpdate().catch(() => {}), 20000).unref(); setInterval(() => checkUpdate().catch(() => {}), 6 * 3600e3).unref(); }
+
+// ---------- Schnittstelle ----------
+const MIME = { ".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp" };
+const send = (a, code, o) => { const b = JSON.stringify(o); a.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); a.end(b); };
+const body = (q, max = 65536) => new Promise((ok, no) => { let n = 0; const c = []; q.on("data", d => { n += d.length; if (n > max) { no(Object.assign(new Error("zu groß"), { http: 413 })); q.destroy(); } else c.push(d); }); q.on("end", () => { try { const o = JSON.parse(Buffer.concat(c)); if (!o || typeof o !== "object") throw 0; ok(o); } catch (x) { no(Object.assign(new Error("Ungültige Anfrage"), { http: 400 })); } }); q.on("error", no); });
+function commit(name, args, who) {             // Aktion auf einer Kopie ausführen, erst nach dem Speichern übernehmen
+  const c = structuredClone(S), r = R.runOp(c, name, args, who); if (r.error) return r;
+  writeSafe(F_STATE, c); S = c; ver++; backup(); (r.files || []).forEach(f => /^\w+$/.test(f) && fs.rm(path.join(FILES, f), { force: true }, () => {})); return r;
+}
+const dropPhones = id => { K.sessions = K.sessions.filter(x => !(x.role === "emp" && x.id === id)); for (const [t, x] of term) if (x.id === id) term.delete(t); };
+async function handle(q, a, u, local) {
+  const p = u.pathname.slice(5), view = q.headers["x-ansicht"] || u.searchParams.get("ansicht"), w = whoIs(q, local, view, q.headers["x-sitzung"] || u.searchParams.get("t")), adm = w?.role === "admin";
+  if (q.method === "GET") {
+    if (p === "stand") {
+      if (!w) return send(a, 401, { error: view === "terminal" ? "Das Terminal läuft nur direkt am Server-PC." : "Bitte anmelden.", einrichten: !K.admin, lokal: local });
+      const v = [START, ver, w.role, w.id || ""].join("-"); if (u.searchParams.get("v") === v) return send(a, 200, { gleich: true });
+      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local } : {} });
+    }
+    if (p.startsWith("datei/")) {
+      const id = p.slice(6), P = w && w.role !== "terminal" && S.projects.find(x => (adm || x.status === "open") && x.files.some(f => f.id === id)), f = P?.files.find(f => f.id === id), z = path.join(FILES, f ? f.id : "-"); if (!f || !/^\w+$/.test(id) || !fs.existsSync(z)) return send(a, 404, { error: "Die Datei gibt es nicht." });
+      const inline = Object.values(MIME).includes(f.mime);
+      a.writeHead(200, { "Content-Type": inline ? f.mime : "application/octet-stream", "Content-Length": fs.statSync(z).size, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16))}`, "Cache-Control": "private, no-store", "Content-Security-Policy": "frame-ancestors 'self'" });
+      return fs.createReadStream(z).on("error", () => a.destroy()).pipe(a);
+    }
+    return send(a, 404, { error: "Unbekannt" });
+  }
+  if (q.method !== "POST" || q.headers["x-vtk"] !== "1") return send(a, 405, { error: "Nicht erlaubt" });
+  if (p === "datei") {
+    if (!adm) return send(a, 403, { error: "Nur für den Admin." }); if (!R.proj(S, u.searchParams.get("p"))) return send(a, 404, { error: "Dieses Projekt gibt es nicht mehr." });
+    const id = R.uid(), z = path.join(FILES, id), t = z + ".neu", name = u.searchParams.get("name") || "Datei"; let n = 0;
+    try { await new Promise((ok, no) => { const o = fs.createWriteStream(t); q.on("data", d => { n += d.length; if (n > 20e6 + 1) no(Object.assign(new Error("Die Datei ist größer als 20 MB."), { http: 413 })); }); q.on("aborted", () => no(new Error("abgebrochen"))); q.on("error", no); o.on("error", no); o.on("finish", ok); q.pipe(o); }); fs.renameSync(t, z); }
+    catch (x) { fs.rm(t, { force: true }, () => {}); throw x; }
+    const r = commit("fileAdd", { p: u.searchParams.get("p"), id, name, mime: MIME[path.extname(name).toLowerCase()] || "application/octet-stream" }, w); if (r.error) fs.rm(z, { force: true }, () => {}); return send(a, 200, r);
+  }
+  const b = await body(q);
+  if (p === "aktion") {
+    if (!w || w.role === "terminal") return send(a, 401, { error: "Bitte neu anmelden." });
+    const n = String(b.name), args = b.args && typeof b.args === "object" ? b.args : {}; if (n === "fileAdd") return send(a, 403, { error: "Nicht erlaubt" });
+    const r = commit(n, args, w);
+    if (n === "empSave" && !r.error) { if (args.code) K.pins[r.id] = hashPw(String(args.code)); if (args.active !== true) dropPhones(r.id); if (args.code || args.active !== true) { saveK(); ver++; } }
+    return send(a, 200, r);
+  }
+  if (p === "terminal/anmelden" && local) {
+    let e; if (b.chip) { e = S.employees.find(x => x.chip && x.chip === String(b.chip)); if (!e) return send(a, 200, { error: "Dieser Chip ist nicht bekannt." }); if (!e.active) return send(a, 200, { id: null, name: e.name }); }
+    else { e = R.emp(S, String(b.emp)); const k = "pin-" + b.emp, l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!e?.active || !okPw(String(b.code), K.pins[e.id])) { failed(k); return send(a, 200, { error: "Der Code stimmt nicht." }); } fails.delete(k); }
+    for (const [t, x] of term) if (x.till < Date.now()) term.delete(t); const t = rnd(24); term.set(t, { id: e.id, till: Date.now() + 10 * 60000 }); return send(a, 200, { id: e.id, name: e.name, tok: t });
+  }
+  if (p === "terminal/abmelden" && local) { term.delete(q.headers["x-sitzung"]); return send(a, 200, {}); }
+  if (p === "handy/verbinden") {
+    if (Date.now() - pairTry.t > 60000) pairTry = { t: Date.now(), n: 0 }; if (++pairTry.n > 30) return send(a, 200, lockMsg(60));
+    const c = String(b.code || "").toUpperCase().replace(/[^A-Z0-9]/g, ""), x = pairs.get(c); if (!x || x.till < Date.now() || !R.emp(S, x.id)?.active) return send(a, 200, { error: "Dieser Code ist falsch oder abgelaufen." });
+    pairs.delete(c); setCookie(q, a, "vtk_handy", session("emp", x.id), 400); ver++; return send(a, 200, {});
+  }
+  if (p === "abmelden") { const nm = view === "app" ? "vtk_handy" : "vtk_admin", s = findS(q, nm, view === "app" ? "emp" : "admin"); if (s) { K.sessions = K.sessions.filter(x => x !== s); saveK(); ver++; } setCookie(q, a, nm, "", 0); return send(a, 200, {}); }
+  if (p === "admin/einrichten") {
+    if (K.admin || !local) return send(a, 403, { error: "Das geht nur bei der ersten Einrichtung direkt am Server-PC." }); if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." });
+    K.admin = hashPw(String(b.pw)); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {});
+  }
+  if (p === "admin/anmelden") {
+    const k = local ? "admin-lokal" : "admin-netz", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.pw || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das Passwort stimmt nicht." }); }
+    fails.delete(k); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {});
+  }
+  if (p.startsWith("admin/")) {
+    if (!adm) return send(a, 401, { error: "Bitte anmelden." });
+    if (p === "admin/passwort") { const k = "admin-pw", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.old || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das bisherige Passwort stimmt nicht." }); } if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." }); fails.delete(k); K.admin = hashPw(String(b.pw)); K.sessions = K.sessions.filter(x => x.role !== "admin"); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {}); }
+    if (p === "admin/koppeln") { const e = R.emp(S, String(b.emp)); if (!e?.active) return send(a, 200, { error: "Dieser Mitarbeiter ist nicht freigeschaltet." }); for (const [c, x] of pairs) if (x.id === e.id || x.till < Date.now()) pairs.delete(c); const c = Array.from(crypto.randomBytes(8), x => ABC[x % 32]).join(""); pairs.set(c, { id: e.id, till: Date.now() + 30 * 60000 }); return send(a, 200, { code: c.slice(0, 4) + "-" + c.slice(4) }); }
+    if (p === "admin/entkoppeln") { dropPhones(String(b.emp)); saveK(); ver++; return send(a, 200, {}); }
+    if (p === "admin/update-suchen") { try { await checkUpdate(); return send(a, 200, { neu }); } catch (x) { return send(a, 200, { error: "GitHub ist gerade nicht erreichbar." }); } }
+    if (p === "admin/update") {
+      if (!process.send) return send(a, 200, { error: "Updates gehen nur, wenn der Server über starter.js läuft." }); if (updating) return send(a, 200, { error: "Das Update läuft schon." }); updating = true;
+      try { await fetchUpdate(); } catch (x) { updating = false; return send(a, 200, { error: x.message }); }
+      send(a, 200, {}); console.log("Update auf " + neu + " wird installiert"); return setTimeout(() => process.exit(42), 500);
+    }
+  }
+  send(a, 404, { error: "Unbekannt" });
+}
+const STATIC = { "app.html": 1, "admin.html": 1, "terminal.html": 2, "core.js": 1, "regeln.js": 1, "app.js": 1, "admin.js": 1, "terminal.js": 2, "style.css": 1, "logo.png": 1, "icon-192.png": 1, "icon-512.png": 1, "app.webmanifest": 1, "admin.webmanifest": 1, "terminal.webmanifest": 2 };   // 2 = nur lokal
+const TYPE = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+const listener = local => async (q, a) => {
+  try {
+    const host = q.headers.host || "", u = new URL(q.url, "http://x"), f = u.pathname.slice(1);
+    a.setHeader("X-Content-Type-Options", "nosniff"); a.setHeader("Referrer-Policy", "no-referrer");
+    a.setHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'");
+    if (local && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)) return send(a, 403, { error: "Nicht erlaubt" });
+    const o = q.headers.origin; if (o && o !== "null" && new URL(o).host !== host) return send(a, 403, { error: "Nicht erlaubt" });
+    if (f.startsWith("api/")) return await handle(q, a, u, local);
+    if (q.method !== "GET" && q.method !== "HEAD") return send(a, 405, { error: "Nicht erlaubt" });
+    if (!f) { a.writeHead(302, { Location: local ? "/terminal.html" : "/app.html" }); return a.end(); }
+    if (f === "modus.js") { a.writeHead(200, { "Content-Type": TYPE[".js"], "Cache-Control": "no-cache" }); return a.end('const SERVER = true;\ndocument.documentElement.classList.add("srv");\n'); }
+    if (!STATIC[f] || (STATIC[f] === 2 && !local)) return send(a, 404, { error: "Nicht gefunden" });
+    const b = fs.readFileSync(path.join(PROG, f)); a.writeHead(200, { "Content-Type": TYPE[path.extname(f)], "Cache-Control": "no-cache" }); a.end(b);
+  } catch (x) { if (!x.http) console.error(new Date().toISOString(), q.method, q.url.split("?")[0], x.message); if (!a.headersSent) send(a, x.http || 500, { error: x.http ? x.message : "Auf dem Server ist ein Fehler aufgetreten. Es wurde nichts gespeichert." }); else a.destroy(); }
+};
+const list = [[true, CFG.portLokal, "127.0.0.1"]]; if (CFG.netz) list.push([false, CFG.portNetz, "0.0.0.0"]);
+let open = 0;
+for (const [local, port, h] of list) http.createServer(listener(local)).on("error", x => { console.error(`Port ${port}: ${x.message}`); process.exit(1); }).listen(port, h, () => {
+  console.log(`${local ? "Terminal und Verwaltung (dieser PC)" : "App und Verwaltung (Netzwerk)"}: http://${local ? "localhost" : "<Adresse dieses PCs>"}:${port}`);
+  if (++open === list.length && process.send) process.send("bereit");
+});
