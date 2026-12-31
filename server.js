@@ -56,6 +56,9 @@ function setCookie(q, a, name, val, days) { a.setHeader("Set-Cookie", `${name}=$
 const findS = (q, name, role) => { const t = cookies(q)[name]; if (!t) return null; const h = sha(t); return K.sessions.find(x => x.h === h && x.role === role && x.until > Date.now()) || null; };
 // Wer fragt an? Ansicht "terminal" gibt es nur am lokalen Eingang
 function whoIs(q, local, view, token) {
+  if (view === "admin" && token) {         // Verwaltung am Terminal: persönliche Sitzung einer Person mit Admin-Recht, nur direkt am PC
+    const t = local && term.get(token), e = t && t.adm && t.till > Date.now() && R.emp(S, t.id); if (!e?.active || !e.adm) return null; t.till = Date.now() + 10 * 60000; return { role: "admin", name: e.name };
+  }
   if (view === "admin") return findS(q, "vtk_admin", "admin") ? { role: "admin" } : null;
   if (view === "app") { const s = findS(q, "vtk_handy", "emp"), e = s && R.emp(S, s.id); return e?.active ? { role: "emp", id: e.id } : null; }
   if (view === "terminal" && local) { const t = token && term.get(token); if (t && t.till > Date.now() && R.emp(S, t.id)?.active) { t.till = Date.now() + 10 * 60000; return { role: "emp", id: t.id }; } return { role: "terminal" }; }
@@ -67,7 +70,7 @@ function viewState(w) {
   if (w.role === "terminal") return { projects: [], entries: [], employees: S.employees.filter(e => e.active).map(names) };
   const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj)), vis = new Set(R.openFor(S, w.id).map(p => p.id)), ich = R.emp(S, w.id);
   return {
-    entries: mine, employees: [{ ...names(ich), ...(ich.projs && { projs: ich.projs }) }],
+    entries: mine, employees: [{ ...names(ich), ...(ich.projs && { projs: ich.projs }), ...(ich.adm && { adm: true }) }],
     projects: S.projects.filter(p => vis.has(p.id) || used.has(p.id)).map(p => vis.has(p.id) ? { ...p, tasks: p.tasks.map(t => ({ ...t, st: R.taskState(S, p, t) })) } : { id: p.id, name: p.name, type: p.type, status: p.status, tasks: p.tasks.map(t => ({ id: t.id, name: t.name })), files: [], chat: [] }),
   };
 }
@@ -121,10 +124,11 @@ function torSync(l = plist, neu = listNeu) { lastList = l; lastNeu = neu; listNe
 // Fragen der Torcode-App, weitergereicht von der Blackbox. Antworten müssen klein bleiben (700 Zeichen)
 function torFrage(q) {
   const e = S.employees.find(e => e.tor === Number(q.pid)), adm = { role: "admin" };
-  if (q.op === "projekte") { const l = S.projects.filter(p => p.status === "open"), d = { p: [], alle: !e?.projs, da: !!e, pin: !!(e && K.pins[e.id]) }; let i = Math.max(0, Number(q.ab) || 0); for (; i < l.length; i++) { d.p.push([l[i].id, l[i].name.slice(0, 40), e?.projs?.includes(l[i].id) ? 1 : 0]); if (Buffer.byteLength(JSON.stringify(d)) > 520) { d.p.pop(); break; } } if (i < l.length) d.mehr = i; return { d }; }
+  if (q.op === "projekte") { const l = S.projects.filter(p => p.status === "open"), d = { p: [], alle: !e?.projs, da: !!e, pin: !!(e && K.pins[e.id]), adm: !!e?.adm }; let i = Math.max(0, Number(q.ab) || 0); for (; i < l.length; i++) { d.p.push([l[i].id, l[i].name.slice(0, 40), e?.projs?.includes(l[i].id) ? 1 : 0]); if (Buffer.byteLength(JSON.stringify(d)) > 520) { d.p.pop(); break; } } if (i < l.length) d.mehr = i; return { d }; }
   if (q.op === "setzen") {
     if (q.code && !/^\d{4}$/.test(q.code)) return { err: "Der Stempelcode muss aus 4 Ziffern bestehen." };
     const r = commit("torTake", { id: q.pid, n: q.n, projs: q.alle ? null : q.projs || [] }, adm); if (r.error) return { err: r.error };
+    if (typeof q.adm === "boolean") commit("empAdm", { id: r.id, adm: q.adm }, adm);
     if (q.code) { K.pins[r.id] = hashPw(String(q.code)); saveK(); } ver++; tor.send({ op: "persons" }); return { d: { ok: true } };
   }
   return { err: "Unbekannte Frage" };
@@ -180,7 +184,15 @@ async function handle(q, a, u, local) {
       if (!e && /^\d{4,10}$/.test(c)) { const n = Number(c) % 0x1000000, l = S.employees.filter(x => x.tch?.some(t => t % 0x1000000 === n)); if (l.length === 1) e = l[0]; }   // Chips aus der Torsteuerung: Leser melden dieselbe Nummer unterschiedlich lang, die unteren 24 Bit sind gleich
       if (!e) return send(a, 200, { error: "Dieser Chip ist nicht bekannt." }); if (!e.active) return send(a, 200, { id: null, name: e.name }); }
     else { e = R.emp(S, String(b.emp)); const k = "pin-" + b.emp, l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!e?.active || !okPw(String(b.code), K.pins[e.id])) { failed(k); return send(a, 200, { error: "Der Code stimmt nicht." }); } fails.delete(k); }
-    for (const [t, x] of term) if (x.till < Date.now()) term.delete(t); const t = rnd(24); term.set(t, { id: e.id, till: Date.now() + 10 * 60000 }); return send(a, 200, { id: e.id, name: e.name, tok: t });
+    for (const [t, x] of term) if (x.till < Date.now()) term.delete(t); const t = rnd(24); term.set(t, { id: e.id, till: Date.now() + 10 * 60000, direkt: b.tor == null }); return send(a, 200, { id: e.id, name: e.name, tok: t });
+  }
+  if (p === "terminal/verwaltung" && local) {   // wer nur über das Tor begrüßt wurde, muss sich dafür noch mit Code ausweisen
+    const x = term.get(q.headers["x-sitzung"]), e = w?.role === "emp" && x && R.emp(S, w.id); if (!e?.adm) return send(a, 200, { error: "Dafür fehlt dir das Admin-Recht." });
+    if (!x.direkt) {
+      if (!K.pins[e.id]) return send(a, 200, { error: "Bitte melde dich für die Verwaltung mit deinem Chip an. Einen Code hast du noch nicht." }); if (!b.code) return send(a, 200, { code: true });
+      const k = "pin-" + e.id, l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.code), K.pins[e.id])) { failed(k); return send(a, 200, { error: "Der Code stimmt nicht." }); } fails.delete(k); x.direkt = true;
+    }
+    x.adm = true; return send(a, 200, {});
   }
   if (p === "terminal/tor" && local) {       // Bedienung wie am Display der Blackbox. Ob etwas erlaubt ist, entscheidet immer die Blackbox
     const nix = { error: "Keine Verbindung zur Torsteuerung." }, op = b.op;
@@ -226,8 +238,8 @@ async function handle(q, a, u, local) {
   }
   send(a, 404, { error: "Unbekannt" });
 }
-const STATIC = { "app.html": 1, "admin.html": 1, "terminal.html": 2, "core.js": 1, "regeln.js": 1, "app.js": 1, "admin.js": 1, "terminal.js": 2, "style.css": 1, "logo.png": 1, "icon-192.png": 1, "icon-512.png": 1, "app.webmanifest": 1, "admin.webmanifest": 1, "terminal.webmanifest": 2 };   // 2 = nur lokal
-const TYPE = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+const STATIC = { "app.html": 1, "admin.html": 1, "terminal.html": 2, "core.js": 1, "regeln.js": 1, "app.js": 1, "admin.js": 1, "terminal.js": 2, "style.css": 1, "logo.png": 1, "logo.svg": 1, "icon-192.png": 1, "icon-512.png": 1, "app.webmanifest": 1, "admin.webmanifest": 1, "terminal.webmanifest": 2 };   // 2 = nur lokal
+const TYPE = { ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 const listener = local => async (q, a) => {
   try {
     const host = q.headers.host || "", u = new URL(q.url, "http://x"), f = u.pathname.slice(1);

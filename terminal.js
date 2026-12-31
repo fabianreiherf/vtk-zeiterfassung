@@ -27,7 +27,10 @@ function applyTor(o) {
 let told = null; const pickH = h => ({ zeit: h.zeit, spaet: h.spaet, dd: h.dd, gf: h.gf, doorTill: h.auth ? Date.now() + h.auth * 1000 : 0 });
 const torCmd = async b => { const r = await api("terminal/tor", b); say(r); return r; };
 // Dunkel schalten nach einer Minute auf dem Startbild. Die erste Berührung weckt nur.
-let dark; const wake = () => { clearTimeout(dark); const was = document.body.classList.contains("dunkel"); document.body.classList.remove("dunkel"); if (SERVER) dark = setTimeout(() => { if (page === "start") document.body.classList.add("dunkel"); }, 60000); return was; };
+// Ruhebild wie am Display der Blackbox: großes Logo, darunter Uhrzeit und Datum. Wandert alle 5 Minuten ein paar Punkte gegen Einbrennen.
+const ruhe = document.createElement("div"); ruhe.id = "ruhe"; ruhe.innerHTML = '<img src="logo.svg" alt="VTK Veranstaltungstechnik Koch"><p class="ru"></p><p class="rd"></p><p class="rt">Zum Starten tippen</p>'; document.body.append(ruhe);
+const ruheUhr = () => { const n = nowMs(), k = Math.floor(n / 300000) % 9, x = [0, 8, 8, 0, -8, -8, -8, 0, 8][k], y = [0, 0, 6, 6, 6, 0, -6, -6, -6][k]; $(".ru", ruhe).textContent = hm(n); $(".rd", ruhe).textContent = longDate(); ruhe.style.setProperty("--x", x); ruhe.style.setProperty("--y", y); }; setInterval(ruheUhr, 5000);
+let dark; const wake = () => { clearTimeout(dark); const was = document.body.classList.contains("dunkel"); document.body.classList.remove("dunkel"); if (SERVER) dark = setTimeout(() => { if (page === "start") { ruheUhr(); document.body.classList.add("dunkel"); } }, 60000); return was; };
 ["pointerdown", "click"].forEach(t => addEventListener(t, e => { if (document.body.classList.contains("dunkel") || wake.skip) { e.stopPropagation(); e.preventDefault(); wake.skip = e.type === "pointerdown"; wake(); } }, true)); addEventListener("keydown", wake, true); wake();
 function gate(dir) {
   if (SERVER) return torCmd({ op: "gate", dir });
@@ -69,11 +72,17 @@ const tiles = (mid, warn) => { if (!gateOn() || !box.up) return ""; const un = b
   return `<div class="gtiles"><button class="btn gtile up" data-gate="open" ${no}>${gi(true)}<div class="tx">Tor auf</div></button>${un ? `<div class="gtile open">${lock(true).replace("<svg class=\"lock un\" ", lockNew())}<div class="tx"><b>Tür ist offen</b>${no ? `<span>${warn}</span>` : ""}</div></div>` : mid}<button class="btn gtile dn" data-gate="close" ${no}>${gi(false)}<div class="tx">Tor zu</div></button></div>`; };
 const state2 = () => `${box.up && box.door !== "unknown" ? `<span class="pill ${box.door === "unlocked" ? "wa" : "ok"}">${lock(box.door === "unlocked")}${box.door === "unlocked" ? "Entriegelt" : "Verriegelt"}</span>` : ""}${box.up && GATE[box.gate] ? `<span class="pill">${GATE[box.gate]}</span>` : ""}`;
 const lock = o => `<svg class="lock ${o ? "un" : ""}" viewBox="0 0 100 100" aria-hidden="true"><path d="M32 52V32a18 18 0 0 1 36 0v14"/><rect x="22" y="46" width="56" height="40" rx="8"/></svg>`;
-const go = (p, c = null) => { if (["login", "master"].includes(p)) { pin = ""; sel = null; } page = p; cur = c; pick.p = null; draft = ""; render(); };
-function logout() { if (tok) { api("terminal/abmelden", { a: 1 }); tok = null; srv.pull(true); } hello = null; me = sel = null; pin = ""; $$("dialog").forEach(d => d.close()); go("start"); }
+const go = (p, c = null) => { if (p === "start") wake(); if (["login", "master", "admpin"].includes(p)) { pin = ""; sel = null; } page = p; cur = c; pick.p = null; draft = ""; render(); };
+// Verwaltung am Terminal: dieselbe Seite wie sonst, eingebettet und mit der eigenen Anmeldung
+async function verwaltung(code) {
+  if (busy) return; if (SERVER) { busy = true; const r = await api("terminal/verwaltung", { code }); busy = false; if (r.code) return go("admpin"); if (!say(r)) { pin = ""; return render(); } }
+  clearTimeout(idle); page = "admin"; const d = document.createElement("div"); d.id = "verw"; d.innerHTML = `<div class="vkopf"><b>Verwaltung</b><span class="mut">${esc(emp(store.get(), me).name)}</span><button class="btn sm" data-vzu>Verwaltung schließen</button></div><div class="vrahmen"><iframe src="admin.html" title="Verwaltung"></iframe></div>`; document.body.append(d); $("[data-vzu]", d).onclick = () => vtkTerminal.zu(false);
+}
+window.vtkTerminal = { tok: () => tok, zu: raus => { if (!$("#verw")) return; $("#verw").remove(); if (raus) return logout(); go("list"); srv.pull(true); poke(); } };
+function logout() { $("#verw")?.remove(); if (tok) { api("terminal/abmelden", { a: 1 }); tok = null; srv.pull(true); } hello = null; me = sel = null; pin = ""; $$("dialog").forEach(d => d.close()); go("start"); }
 function login(id) { me = id; sel = null; pin = ""; wrong = 0; const t = $("#toast"); if (t) t.className = ""; go("menu"); }
 // Ohne Bedienung zurück: aus der Zeiterfassung zur Begrüßung (solange das Tor offen ist), sonst zum Startbild
-const poke = () => { clearTimeout(idle); if (page === "start" || (page === "menu" && hello?.gate)) return; idle = setTimeout(() => { if (hello?.gate) { $$("dialog").forEach(d => d.close()); me = null; hello.askTill = 0; if (tok) { api("terminal/abmelden", { a: 1 }); tok = null; srv.pull(true); } go("menu"); } else logout(); }, IDLE); };
+const poke = () => { clearTimeout(idle); if (page === "start" || page === "admin" || (page === "menu" && hello?.gate)) return; idle = setTimeout(() => { if (hello?.gate) { $$("dialog").forEach(d => d.close()); me = null; hello.askTill = 0; if (tok) { api("terminal/abmelden", { a: 1 }); tok = null; srv.pull(true); } go("menu"); } else logout(); }, IDLE); };
 ["pointerdown", "keydown"].forEach(t => addEventListener(t, poke));
 // Anmeldung am Server: Chip oder Code prüft der Server, das Terminal bekommt eine kurze Sitzung
 let busy = false;
@@ -90,7 +99,7 @@ setInterval(() => { const t = $("[data-time]"); if (t) { t.textContent = hm(nowM
 render = () => {
   if (SERVER && !srv.s) { root.innerHTML = `<header class="bar">${logo}</header><main><p class="mut">${srv.need ? esc(srv.info.error) : "Verbindung wird aufgebaut …"}</p></main>`; return; }
   doorNote();
-  const s = store.get(), who = me && emp(s, me);
+  const s = store.get(), who = me && emp(s, me); if (page === "admin" && who?.active) return;
   if (me && !who?.active) return logout();
   const bar = `<header class="bar">${logo}<div class="mut">${who ? `${esc(who.name)} <button class="btn sm" data-go="logout">Abmelden</button>` : page === "start" ? (gateOn() ? state2() : "") : `<span data-clock>${clock()}</span>`}</div></header>`;
   let h = "";
@@ -103,13 +112,14 @@ render = () => {
   if (page === "login") h = `<div class="head"><h1>Anmelden</h1><button class="btn sm" data-go="logout">Zurück</button></div><div class="two"><section class="card chipbox"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="38" cy="60" r="12"/><path d="M62 40a28 28 0 0 1 0 40M78 28a46 46 0 0 1 0 64M94 16a64 64 0 0 1 0 88"/></svg><h2>Chip vorhalten</h2>
       ${SERVER ? "" : `<div class="sim"><p class="mut">Zum Testen ohne Lesegerät:</p><div class="btns">${s.employees.filter(e => e.active && e.chip).slice(0, 3).map(e => `<button class="btn sm" data-chip="${esc(e.chip)}">Chip ${esc(e.name)}</button>`).join("")}</div></div>`}</section>
     <section><h2>Chip vergessen?</h2><div class="names">${s.employees.filter(e => e.active).sort((a, b) => a.name.localeCompare(b.name, "de")).map(e => `<button class="card" data-name="${e.id}">${esc(e.name)}</button>`).join("")}</div></section></div>`;
+  if (page === "admpin") h = `<section class="pin"><h1>Verwaltung</h1><p class="mut">Bitte zur Sicherheit deinen Code eingeben</p>${pad()}<button class="btn sm" data-go="list">Zurück</button></section>`;
   if (page === "pin") { const e = emp(s, sel); h = `<section class="pin"><h1>${esc(e.name)}</h1><p class="mut">Bitte deinen Code eingeben</p>${pad()}<button class="btn sm" data-go="login">Zurück zu den Namen</button>${SERVER ? "" : `<p class="mut small">Testversion: der Code ist ${esc(e.code)}</p>`}</section>`; }
   if (page === "menu") { if (!hello) return logout(); const r = me && running(s, me), ps = me ? paused(s, me).filter(p => may(who, p.id)) : [], un = box.door === "unlocked", door = hello.doorTill && !un, showG = gateOn() && (!SERVER || box.up);
     h = `<div class="hi"><h1>${esc(hello.gr || (hello.name ? `Hallo ${hello.name.split(" ")[0]}!` : "Hallo!"))}</h1><p class="mut">${un ? "" : hello.gate && GATE[box.gate] ? GATE[box.gate] : "Schön, dass du da bist"}</p>${un ? '<p class="wa">Schiebetür beim Verlassen schließen</p>' : ""}</div>
     ${sched()}${showG ? tiles(door ? `<button class="btn pri gtile" data-door>${lock(true)}<div class="tx">Tür öffnen<span data-cd>${left()}</span></div></button>` : "", "Die Garage kann erst zu, wenn die Schiebetür verriegelt ist.") : ""}
     <div class="foot">${me ? '<button class="btn pri" data-go="list">Zeiterfassung</button>' : hello.gate && hello.zeit ? '<button class="btn pri" data-zeit>Zeiterfassung: Möchtest du stempeln?</button>' : hello.gate && (hello.id || hello.spaet) ? '<button class="btn" data-go="login">Zeiterfassung: Bitte neu anmelden</button>' : ""}${me ? "" : '<button class="btn" data-go="logout">Fertig</button>'}</div>
     ${r ? `<button class="card row" data-proj="${r.proj}"><span class="f"><span class="mut">Eingestempelt seit ${hm(r.start)}</span><b>${esc(proj(s, r.proj).name)}</b></span>${tag("run")}</button>` : ""}${ps.map(p => `<button class="card row" data-proj="${p.id}"><span class="f"><span class="mut">Bisher ${dur(sum(of(s, me, p.id)))}</span><b>${esc(p.name)}</b></span>${tag("pause")}</button>`).join("")}${un && !SERVER ? '<section class="simbox"><button class="btn sm" data-sim="lock">Zum Ausprobieren: Tür wieder verriegeln</button></section>' : ""}${un && box.probe ? '<section class="simbox"><button class="btn sm" data-pr="lock">Zum Ausprobieren: Tür wieder verriegeln</button></section>' : ""}`; }
-  if (page === "list") { const l = openFor(s, me); h = `<div class="head"><h1>Worauf stempelst du?</h1><button class="btn sm" data-go="menu">Zurück</button></div><div class="stack plist">${l.map(p => `<button class="card row" data-proj="${p.id}"><span class="f"><b>${esc(p.name)}</b><span class="mut">${esc(p.type)}${p.files.length ? ` · ${p.files.length} ${p.files.length === 1 ? "Datei" : "Dateien"}` : ""}${noteCount(p)}</span></span>${tag(stateOf(s, me, p.id)) || '<span class="lnk">Auswählen</span>'}</button>`).join("") || '<p class="mut">Dir ist zurzeit kein offenes Projekt zugeteilt.</p>'}</div>`; }
+  if (page === "list") { const l = openFor(s, me); h = `<div class="head"><h1>Worauf stempelst du?</h1><div class="btns">${who.adm ? '<button class="btn sm" data-verw>Verwaltung</button>' : ""}<button class="btn sm" data-go="menu">Zurück</button></div></div><div class="stack plist">${l.map(p => `<button class="card row" data-proj="${p.id}"><span class="f"><b>${esc(p.name)}</b><span class="mut">${esc(p.type)}${p.files.length ? ` · ${p.files.length} ${p.files.length === 1 ? "Datei" : "Dateien"}` : ""}${noteCount(p)}</span></span>${tag(stateOf(s, me, p.id)) || '<span class="lnk">Auswählen</span>'}</button>`).join("") || '<p class="mut">Dir ist zurzeit kein offenes Projekt zugeteilt.</p>'}</div>`; }
   if (page === "proj") { const p = proj(s, cur); if (!openFor(s, me).includes(p)) return go("list"); const st = stateOf(s, me, cur), r = running(s, me), T = tasksOf(p).length; initPick(s, me, cur);
     h = `<div class="head"><h1>${esc(p.name)}</h1><button class="btn sm" data-go="list">Zurück</button></div>${p.note ? `<p class="note">${esc(p.note)}</p>` : ""}<div class="pgrid ${T ? "" : "plain"}">${T ? checks(s, me, p) : ""}<div class="mid stack"><section class="card clock">${tag(st) || '<span class="tag">Nicht eingestempelt</span>'}<div class="big">${live(s, today(s, me, cur))}</div><p class="mut">heute auf diesem Projekt${st === "run" ? `, eingestempelt seit ${hm(r.start)}` : ""}</p><div class="btns col">${stampBtns(st)}</div></section><section class="stack"><h2>Dateien</h2>${files(p, "Ansehen, drucken")}</section></div>${chat(p, me)}</div>`; }
   const top0 = root.dataset.p === page + cur ? $("main")?.scrollTop : 0;
@@ -123,7 +133,7 @@ function key(k) {
   if (busy) return;
   if (Date.now() < lockTill) return toast("Zu viele Versuche. Bitte kurz warten.", true);
   if (k === "Löschen") pin = pin.slice(0, -1); else if (pin.length < need()) pin += k;
-  if (pin.length === need() && SERVER) { render(); if (page === "master") return master(); return enter({ emp: sel, code: pin }); }
+  if (pin.length === need() && SERVER) { render(); if (page === "master") return master(); if (page === "admpin") return verwaltung(pin); return enter({ emp: sel, code: pin }); }
   if (!SERVER && pin.length === 4) {
     if (page === "master") { if (pin === DEMO_MASTER) { pin = ""; wrong = 0; box.door = "unlocked"; go("start"); return toast("Tür ist entriegelt"); } }
     else if (emp(store.get(), sel)?.code === pin) return greet(emp(store.get(), sel), false);
@@ -135,7 +145,7 @@ root.addEventListener("click", async e => {
   onNote(b, cur, me);
   if (d.go === "logout") logout(); else if (d.go) go(d.go);
   if (d.gate) gate(d.gate);
-  if ("zeit" in d) zeit(); if ("skip" in d) torCmd({ op: "skip" }); if ("door" in d && SERVER) torCmd({ op: "door" });
+  if ("verw" in d) verwaltung(); if ("zeit" in d) zeit(); if ("skip" in d) torCmd({ op: "skip" }); if ("door" in d && SERVER) torCmd({ op: "door" });
   if ("door" in d && !SERVER) { box.door = "unlocked"; hello.doorTill = 0; toast("Tür ist entriegelt"); render(); }
   if (d.form) { setForm(d.form); try { localStorage.setItem("vtk-aufteilung", form); } catch {} }
   if (d.pr) torCmd({ op: "sim", was: d.pr, emp: d.pe || "" });

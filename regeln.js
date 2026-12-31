@@ -1,5 +1,5 @@
 // VTK-Zeiterfassung: Daten-Regeln. Diese Datei läuft im Browser (Testversion) UND auf dem Server-PC.
-const VERSION = "0.13";
+const VERSION = "0.14";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const MIN = 60000;
 let clockOff = 0;                                              // Abweichung der Geräteuhr zur Server-Uhr
@@ -83,7 +83,7 @@ const MINE = {                                                 // darf jeder ang
   noteAdd(s, a, w) {
     const P = proj(s, a.p), text = txt(a.text, 1000); if (!P || (w.role !== "admin" && !openFor(s, w.id).includes(P))) return E("Dieses Projekt ist dir nicht zugeteilt oder schon abgeschlossen."); if (!text) return E("Bitte erst eine Notiz eingeben.");
     (P.chat ||= []).forEach(n => { if (n.emp && n.c == null) n.c = colorOf(s, n.emp); });
-    P.chat.push({ id: uid(), emp: w.role === "admin" ? null : w.id, c: w.role === "admin" ? null : colorOf(s, w.id), name: w.role === "admin" ? "Admin" : emp(s, w.id).name, at: nowMs(), text });
+    P.chat.push({ id: uid(), emp: w.role === "admin" ? null : w.id, c: w.role === "admin" ? null : colorOf(s, w.id), name: w.role === "admin" ? w.name || "Admin" : emp(s, w.id).name, at: nowMs(), text });
   },
   noteDel(s, a, w) {
     const P = proj(s, a.p), n = P?.chat?.find(n => n.id === a.id); if (!n) return E("Diese Notiz gibt es nicht mehr.");
@@ -115,16 +115,17 @@ const ADMIN = {
   tplSet(s, a) { const l = (Array.isArray(a.list) ? a.list : []).map(n => ({ name: txt(n, 60) })).filter(t => t.name).slice(0, 60), er = dupeName(l); if (er) return E(er); s.tpl = l.map(t => t.name); },
   taskDone(s, a) { const t = proj(s, a.p)?.tasks.find(t => t.id === a.t); if (!t) return E("Diesen Unterpunkt gibt es nicht mehr."); if (t.done) delete t.done; else t.done = { by: "Admin", at: nowMs() }; },
   empSave(s, a) {
-    const name = txt(a.name, 60), chip = txt(a.chip, 20), active = a.active === true, id = a.id ? String(a.id) : null, x = id && emp(s, id);
+    const name = txt(a.name, 60), chip = txt(a.chip, 20), active = a.active === true, adm = a.adm === true, id = a.id ? String(a.id) : null, x = id && emp(s, id);
     if (id && !x) return E("Diesen Mitarbeiter gibt es nicht mehr."); if (!name) return E("Bitte einen Namen eingeben.");
     const projs = Array.isArray(a.projs) ? ids(a.projs).filter(i => proj(s, i)) : null;
     if (a.code ? !/^\d{4}$/.test(a.code) : !id) return E("Der Code muss aus 4 Ziffern bestehen.");
     if (chip && s.employees.some(x => x.id !== id && x.chip === chip)) return E("Dieser Chip gehört schon zu einem anderen Mitarbeiter.");
     if (s.employees.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) return E("Diesen Namen gibt es schon.");
     if (id && !active && running(s, id)) return E("Dieser Mitarbeiter ist noch eingestempelt. Bitte erst die laufende Zeit beenden.");
-    if (x) { if (active && x.torAus) ["torAus", "tor", "torName", "tch"].forEach(k => delete x[k]);   /* von Hand wieder freigegeben: ab jetzt unabhängig von der Torsteuerung */ Object.assign(x, { name, chip, active }); if (projs) x.projs = projs; else delete x.projs; return { id }; }
-    const n = { id: uid(), name, chip, active, ...(projs && { projs }) }; s.employees.push(n); return { id: n.id };
+    if (x) { if (active && x.torAus) ["torAus", "tor", "torName", "tch"].forEach(k => delete x[k]);   /* von Hand wieder freigegeben: ab jetzt unabhängig von der Torsteuerung */ Object.assign(x, { name, chip, active }); if (adm) x.adm = true; else delete x.adm; if (projs) x.projs = projs; else delete x.projs; return { id }; }
+    const n = { id: uid(), name, chip, active, ...(adm && { adm }), ...(projs && { projs }) }; s.employees.push(n); return { id: n.id };
   },
+  empAdm(s, a) { const e = emp(s, String(a.id)); if (!e) return E("Diesen Mitarbeiter gibt es nicht mehr."); if (a.adm === true) e.adm = true; else delete e.adm; },
   // ---------- Personen aus der Torsteuerung. Verknüpft wird über die feste Nummer dort (e.tor), nie über den Namen ----------
   torSync(s, a) {                                              // vollständige Liste der Blackbox: [{ id, n, zt, ch }]
     const l = (Array.isArray(a.list) ? a.list : []).map(p => ({ id: Number(p.id), n: txt(p.n, 60), zt: p.zt === true, ch: (Array.isArray(p.ch) ? p.ch : []).map(Number).filter(Number.isInteger) }));
