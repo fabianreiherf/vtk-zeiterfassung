@@ -1,5 +1,5 @@
 // VTK-Zeiterfassung: Daten-Regeln. Diese Datei läuft im Browser (Testversion) UND auf dem Server-PC.
-const VERSION = "0.8";
+const VERSION = "0.9";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const MIN = 60000;
 let clockOff = 0;                                              // Abweichung der Geräteuhr zur Server-Uhr
@@ -122,8 +122,35 @@ const ADMIN = {
     if (chip && s.employees.some(x => x.id !== id && x.chip === chip)) return E("Dieser Chip gehört schon zu einem anderen Mitarbeiter.");
     if (s.employees.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) return E("Diesen Namen gibt es schon.");
     if (id && !active && running(s, id)) return E("Dieser Mitarbeiter ist noch eingestempelt. Bitte erst die laufende Zeit beenden.");
-    if (x) { Object.assign(x, { name, chip, active }); if (projs) x.projs = projs; else delete x.projs; return { id }; }
+    if (x) { if (active && x.torAus) ["torAus", "tor", "torName", "tch"].forEach(k => delete x[k]);   /* von Hand wieder freigegeben: ab jetzt unabhängig von der Torsteuerung */ Object.assign(x, { name, chip, active }); if (projs) x.projs = projs; else delete x.projs; return { id }; }
     const n = { id: uid(), name, chip, active, ...(projs && { projs }) }; s.employees.push(n); return { id: n.id };
+  },
+  // ---------- Personen aus der Torsteuerung. Verknüpft wird über die feste Nummer dort (e.tor), nie über den Namen ----------
+  torSync(s, a) {                                              // vollständige Liste der Blackbox: [{ id, n, zt, ch }]
+    const l = (Array.isArray(a.list) ? a.list : []).map(p => ({ id: Number(p.id), n: txt(p.n, 60), zt: p.zt === true, ch: (Array.isArray(p.ch) ? p.ch : []).map(Number).filter(Number.isInteger) }));
+    if (!l.length && s.employees.some(e => e.tor)) return;     // leere Liste: eher ein Fehler der Blackbox, niemanden sperren
+    s.employees.filter(e => e.tor).forEach(e => {
+      let p = l.find(p => p.id === e.tor); if (p && a.neu && p.n !== e.torName) p = null;   // Die Blackbox vergibt Nummern neu: anderer Name nach einer Unterbrechung = andere Person, nie das alte Konto übernehmen
+      if (!p?.zt) {
+        if (p) e.tch = []; else ["tor", "torName", "tch"].forEach(k => delete e[k]);   // gelöscht: Verknüpfung lösen, Zeiten bleiben
+        if (e.active) e.torWeg = true; return;
+      }
+      delete e.torWeg; if (e.torAus) { e.active = true; delete e.torAus; }
+      if (e.torName !== p.n) { if (e.name === e.torName && !s.employees.some(x => x !== e && x.name.toLowerCase() === p.n.toLowerCase())) e.name = p.n; e.torName = p.n; }
+      e.tch = p.ch;
+    });
+    s.employees.filter(e => e.torWeg && !running(s, e.id)).forEach(e => { delete e.torWeg; if (e.active) { e.active = false; e.torAus = true; note(s, `Gesperrt, weil nicht mehr in der Torsteuerung: ${e.name}`); } });   // wer noch stempelt, wird erst danach gesperrt
+    s.torNeu = l.filter(p => p.zt && !s.employees.some(e => e.tor === p.id)).map(({ id, n, ch }) => ({ id, n, ch }));
+  },
+  torTake(s, a) {                                              // neue Person anlegen (emp fehlt) oder mit vorhandenem Mitarbeiter verknüpfen
+    const id = Number(a.id), t = (s.torNeu || []).find(t => t.id === id) || (a.n ? { id, n: txt(a.n, 60), ch: [] } : null), projs = Array.isArray(a.projs) ? ids(a.projs).filter(i => proj(s, i)) : null; let e = s.employees.find(e => e.tor === id);
+    if (!e) {
+      if (!t || !id) return E("Diese Person gibt es in der Torsteuerung nicht mehr.");
+      if (a.emp) { e = emp(s, String(a.emp)); if (!e || e.tor) return E("Dieser Mitarbeiter ist schon verknüpft."); }
+      else { if (s.employees.some(x => x.name.toLowerCase() === t.n.toLowerCase())) return E(`„${t.n}“ gibt es in der Zeiterfassung schon. Bitte in der Verwaltung verknüpfen.`); e = { id: uid(), name: t.n, chip: "", active: true }; s.employees.push(e); }
+      Object.assign(e, { tor: id, torName: t.n, tch: t.ch }); if (e.torAus) { e.active = true; delete e.torAus; } s.torNeu = (s.torNeu || []).filter(x => x !== t);
+    }
+    if (!a.emp) { if (projs) e.projs = projs; else delete e.projs; } return { id: e.id };
   },
   entrySave(s, a) {
     const e = a.id ? s.entries.find(x => x.id === a.id) : null; if (a.id && !e) return E("Diese Zeit gibt es nicht mehr.");

@@ -3,7 +3,7 @@
 //                 NETZ  (WLAN bzw. später Tunnel):   Handy-App und Verwaltung
 "use strict";
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const R = require("./regeln.js");
+const R = require("./regeln.js"), { Tor, cleanKey, okKey } = require("./tor.js");
 const PROG = __dirname, ROOT = process.env.VTK_ORDNER || path.dirname(PROG), DATA = path.join(ROOT, "daten"), FILES = path.join(DATA, "dateien"), BACK = path.join(DATA, "sicherung");
 for (const d of [DATA, FILES, BACK]) fs.mkdirSync(d, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (x) { if (x.code === "ENOENT") return d; throw x; } };
@@ -63,7 +63,7 @@ function whoIs(q, local, view, token) {
 }
 // Jeder bekommt nur, was er sehen darf
 function viewState(w) {
-  if (w.role === "admin") return { tpl: S.tpl, projects: S.projects, entries: S.entries, employees: S.employees.map(e => ({ ...e, phones: K.sessions.filter(x => x.role === "emp" && x.id === e.id && x.until > Date.now()).length })) };
+  if (w.role === "admin") return { tpl: S.tpl, projects: S.projects, entries: S.entries, torNeu: S.torNeu || [], employees: S.employees.map(e => ({ ...e, pin: !!K.pins[e.id], phones: K.sessions.filter(x => x.role === "emp" && x.id === e.id && x.until > Date.now()).length })) };
   if (w.role === "terminal") return { projects: [], entries: [], employees: S.employees.filter(e => e.active).map(names) };
   const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj)), vis = new Set(R.openFor(S, w.id).map(p => p.id)), ich = R.emp(S, w.id);
   return {
@@ -90,13 +90,49 @@ async function fetchUpdate() {
 }
 if (!process.env.VTK_KEIN_UPDATE) { setTimeout(() => checkUpdate().catch(() => {}), 20000).unref(); setInterval(() => checkUpdate().catch(() => {}), 6 * 3600e3).unref(); }
 
+// ---------- Torsteuerung (Blackbox im selben WLAN), nur wenn in der Verwaltung ein Schlüssel eingetragen ist ----------
+const tor = new Tor(), streams = new Set(), ASK = 60000; let T = null, hid = null, fresh = true, ask = null, plist = [], pinWait = null;
+const torOn = () => !!K.tor?.key;
+function torView() {
+  if (!torOn()) return { on: false }; if (!tor.up || !T) return { on: true, up: false };
+  const s = T, z = ask && ask.hid === s.hid && ask.till > Date.now() && R.emp(S, ask.emp)?.active, hallo = s.hs && { hid: s.hid, name: String(s.name || ""), gr: String(s.gr || ""), dd: !!s.dd, gf: !!s.gf, auth: s.auth || 0, zeit: !!z, spaet: !z && !!s.pid && S.employees.some(e => e.tor === s.pid && e.active) };
+  return { on: true, up: true, door: s.door, gate: s.gate, mv: s.mv || 0, sc: s.sc || 0, ml: s.ml || 4, hallo: hallo || null };
+}
+const push = o => { const d = `data: ${JSON.stringify(o)}\n\n`; for (const a of streams) a.write(d); };
+tor.on("up", v => { T = null; fresh = listNeu = true; ver++; console.log(v ? "Torsteuerung verbunden" : "Torsteuerung getrennt"); if (!v) push({ tor: torView() }); });
+tor.on("info", () => ver++); tor.on("host", h => { if (K.tor) { K.tor.host = h; saveK(); } });
+tor.on("msg", o => {
+  if (o.t === "st") {
+    if (o.hs && o.hid !== hid) { hid = o.hid; const e = !fresh && o.pid && S.employees.find(e => e.tor === o.pid && e.active); ask = e ? { hid, emp: e.id, till: Date.now() + ASK } : null; }   // nach einem Verbindungsaufbau ist unklar, wie alt die Begrüßung ist
+    fresh = false; T = o; push({ tor: torView() });
+  } else if (o.t === "ev") push({ ev: { k: String(o.k), title: String(o.title), text: String(o.text || "") } });
+  else if (o.t === "pin") { pinWait?.(o); pinWait = null; }
+  else if (o.t === "p") { if (o.i === 0) plist = []; plist.push(o); }
+  else if (o.t === "pe") { if (plist.length === o.c || !o.c) { if (!o.c) plist = []; torSync(); } }
+  else if (o.t === "zq") tor.send({ op: "zr", id: o.id, ...torFrage(o.q || {}) });
+});
+let lastList = null, lastNeu = false, listNeu = true;
+const torOffen = c => c.employees.some(e => e.torWeg);
+function torSync(l = plist, neu = listNeu) { lastList = l; lastNeu = neu; listNeu = false; const c = structuredClone(S); R.runOp(c, "torSync", { list: l, neu }, { role: "admin" }); if (JSON.stringify(c) !== JSON.stringify(S)) commit("torSync", { list: l, neu }, { role: "admin" }); }
+// Fragen der Torcode-App, weitergereicht von der Blackbox. Antworten müssen klein bleiben (700 Zeichen)
+function torFrage(q) {
+  const e = S.employees.find(e => e.tor === Number(q.pid)), adm = { role: "admin" };
+  if (q.op === "projekte") { const l = S.projects.filter(p => p.status === "open"), d = { p: [], alle: !e?.projs, da: !!e, pin: !!(e && K.pins[e.id]) }; let i = Math.max(0, Number(q.ab) || 0); for (; i < l.length; i++) { d.p.push([l[i].id, l[i].name.slice(0, 40), e?.projs?.includes(l[i].id) ? 1 : 0]); if (Buffer.byteLength(JSON.stringify(d)) > 520) { d.p.pop(); break; } } if (i < l.length) d.mehr = i; return { d }; }
+  if (q.op === "setzen") {
+    if (q.code && !/^\d{4}$/.test(q.code)) return { err: "Der Stempelcode muss aus 4 Ziffern bestehen." };
+    const r = commit("torTake", { id: q.pid, n: q.n, projs: q.alle ? null : q.projs || [] }, adm); if (r.error) return { err: r.error };
+    if (q.code) { K.pins[r.id] = hashPw(String(q.code)); saveK(); } ver++; tor.send({ op: "persons" }); return { d: { ok: true } };
+  }
+  return { err: "Unbekannte Frage" };
+}
+
 // ---------- Schnittstelle ----------
 const MIME = { ".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp" };
 const send = (a, code, o) => { const b = JSON.stringify(o); a.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); a.end(b); };
 const body = (q, max = 65536) => new Promise((ok, no) => { let n = 0; const c = []; q.on("data", d => { n += d.length; if (n > max) { no(Object.assign(new Error("zu groß"), { http: 413 })); q.destroy(); } else c.push(d); }); q.on("end", () => { try { const o = JSON.parse(Buffer.concat(c)); if (!o || typeof o !== "object") throw 0; ok(o); } catch (x) { no(Object.assign(new Error("Ungültige Anfrage"), { http: 400 })); } }); q.on("error", no); });
 function commit(name, args, who) {             // Aktion auf einer Kopie ausführen, erst nach dem Speichern übernehmen
   const c = structuredClone(S), r = R.runOp(c, name, args, who); if (r.error) return r;
-  writeSafe(F_STATE, c); S = c; ver++; backup(); (r.files || []).forEach(f => /^\w+$/.test(f) && fs.rm(path.join(FILES, f), { force: true }, () => {})); return r;
+  writeSafe(F_STATE, c); S = c; ver++; backup(); if (name !== "torSync" && lastList && tor.up && torOffen(c)) setImmediate(torSync, lastList, lastNeu); (r.files || []).forEach(f => /^\w+$/.test(f) && fs.rm(path.join(FILES, f), { force: true }, () => {})); return r;
 }
 const dropPhones = id => { K.sessions = K.sessions.filter(x => !(x.role === "emp" && x.id === id)); for (const [t, x] of term) if (x.id === id) term.delete(t); };
 async function handle(q, a, u, local) {
@@ -105,7 +141,10 @@ async function handle(q, a, u, local) {
     if (p === "stand") {
       if (!w) return send(a, 401, { error: view === "terminal" ? "Das Terminal läuft nur direkt am Server-PC." : "Bitte anmelden.", einrichten: !K.admin, lokal: local });
       const v = [START, ver, w.role, w.id || ""].join("-"); if (u.searchParams.get("v") === v) return send(a, 200, { gleich: true });
-      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local } : {} });
+      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, tor: { on: torOn(), up: tor.up, why: tor.why } } : {} });
+    }
+    if (p === "strom" && local) {            // laufende Meldungen der Torsteuerung an das Terminal
+      a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ tor: torView() })}\n\n`); streams.add(a); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); }); return;
     }
     if (p.startsWith("datei/")) {
       const id = p.slice(6), P = w && w.role !== "terminal" && (adm ? S.projects : R.openFor(S, w.id)).find(x => x.files.some(f => f.id === id)), f = P?.files.find(f => f.id === id), z = path.join(FILES, f ? f.id : "-"); if (!f || !/^\w+$/.test(id) || !fs.existsSync(z)) return send(a, 404, { error: "Die Datei gibt es nicht." });
@@ -132,9 +171,19 @@ async function handle(q, a, u, local) {
     return send(a, 200, r);
   }
   if (p === "terminal/anmelden" && local) {
-    let e; if (b.chip) { e = S.employees.find(x => x.chip && x.chip === String(b.chip)); if (!e) return send(a, 200, { error: "Dieser Chip ist nicht bekannt." }); if (!e.active) return send(a, 200, { id: null, name: e.name }); }
+    let e; if (b.tor != null) { e = ask && ask.hid === b.tor && T?.hs && T.hid === b.tor && ask.till > Date.now() && R.emp(S, ask.emp); if (!e?.active) return send(a, 200, { error: "Bitte neu anmelden." }); ask = null; }
+    else if (b.chip) { const c = String(b.chip); e = S.employees.find(x => x.chip && x.chip === c);
+      if (!e && /^\d{4,10}$/.test(c)) { const n = Number(c) % 0x1000000, l = S.employees.filter(x => x.tch?.some(t => t % 0x1000000 === n)); if (l.length === 1) e = l[0]; }   // Chips aus der Torsteuerung: Leser melden dieselbe Nummer unterschiedlich lang, die unteren 24 Bit sind gleich
+      if (!e) return send(a, 200, { error: "Dieser Chip ist nicht bekannt." }); if (!e.active) return send(a, 200, { id: null, name: e.name }); }
     else { e = R.emp(S, String(b.emp)); const k = "pin-" + b.emp, l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!e?.active || !okPw(String(b.code), K.pins[e.id])) { failed(k); return send(a, 200, { error: "Der Code stimmt nicht." }); } fails.delete(k); }
     for (const [t, x] of term) if (x.till < Date.now()) term.delete(t); const t = rnd(24); term.set(t, { id: e.id, till: Date.now() + 10 * 60000 }); return send(a, 200, { id: e.id, name: e.name, tok: t });
+  }
+  if (p === "terminal/tor" && local) {       // Bedienung wie am Display der Blackbox. Ob etwas erlaubt ist, entscheidet immer die Blackbox
+    const nix = { error: "Keine Verbindung zur Torsteuerung." }, op = b.op;
+    if (op === "gate" && ["open", "close"].includes(b.dir)) return send(a, 200, tor.send({ op, dir: b.dir }) ? {} : nix);
+    if (op === "door" || op === "skip") return send(a, 200, tor.send({ op }) ? {} : nix);
+    if (op === "pin" && /^\d{4,8}$/.test(b.pin)) { if (pinWait) return send(a, 200, { error: "Einen Moment bitte." }); if (!tor.send({ op, pin: b.pin })) return send(a, 200, nix); const r = await new Promise(ok => { pinWait = ok; setTimeout(() => { if (pinWait === ok) { pinWait = null; ok(null); } }, 4000); }); return send(a, 200, !r ? { error: "Die Torsteuerung antwortet nicht." } : r.ok ? {} : { error: String(r.msg || "Falscher Code") }); }
+    return send(a, 400, { error: "Ungültige Anfrage" });
   }
   if (p === "terminal/abmelden" && local) { term.delete(q.headers["x-sitzung"]); return send(a, 200, {}); }
   if (p === "handy/verbinden") {
@@ -154,6 +203,11 @@ async function handle(q, a, u, local) {
   if (p.startsWith("admin/")) {
     if (!adm) return send(a, 401, { error: "Bitte anmelden." });
     if (p === "admin/passwort") { const k = "admin-pw", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.old || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das bisherige Passwort stimmt nicht." }); } if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." }); fails.delete(k); K.admin = hashPw(String(b.pw)); K.sessions = K.sessions.filter(x => x.role !== "admin"); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {}); }
+    if (p === "admin/tor") {
+      if (!b.key) { delete K.tor; saveK(); tor.stop(); ask = T = null; ver++; push({ tor: torView() }); return send(a, 200, {}); }
+      const k = cleanKey(b.key); if (!okKey(k)) return send(a, 200, { error: "Der Schlüssel hat 20 Zeichen. Bitte genau aus der Torcode-App übernehmen." });
+      K.tor = { key: k, host: "" }; saveK(); tor.start(k, ""); ver++; push({ tor: torView() }); return send(a, 200, {});
+    }
     if (p === "admin/koppeln") { const e = R.emp(S, String(b.emp)); if (!e?.active) return send(a, 200, { error: "Dieser Mitarbeiter ist nicht freigeschaltet." }); for (const [c, x] of pairs) if (x.id === e.id || x.till < Date.now()) pairs.delete(c); const c = Array.from(crypto.randomBytes(8), x => ABC[x % 32]).join(""); pairs.set(c, { id: e.id, till: Date.now() + 30 * 60000 }); return send(a, 200, { code: c.slice(0, 4) + "-" + c.slice(4) }); }
     if (p === "admin/entkoppeln") { dropPhones(String(b.emp)); saveK(); ver++; return send(a, 200, {}); }
     if (p === "admin/update-suchen") { try { await checkUpdate(); return send(a, 200, { neu }); } catch (x) { return send(a, 200, { error: "GitHub ist gerade nicht erreichbar." }); } }
@@ -183,6 +237,7 @@ const listener = local => async (q, a) => {
   } catch (x) { if (!x.http) console.error(new Date().toISOString(), q.method, q.url.split("?")[0], x.message); if (!a.headersSent) send(a, x.http || 500, { error: x.http ? x.message : "Auf dem Server ist ein Fehler aufgetreten. Es wurde nichts gespeichert." }); else a.destroy(); }
 };
 const list = [[true, CFG.portLokal, "127.0.0.1"]]; if (CFG.netz) list.push([false, CFG.portNetz, "0.0.0.0"]);
+if (torOn()) tor.start(K.tor.key, K.tor.host);
 let open = 0;
 for (const [local, port, h] of list) http.createServer(listener(local)).on("error", x => { console.error(`Port ${port}: ${x.message}`); process.exit(1); }).listen(port, h, () => {
   console.log(`${local ? "Terminal und Verwaltung (dieser PC)" : "App und Verwaltung (Netzwerk)"}: http://${local ? "localhost" : "<Adresse dieses PCs>"}:${port}`);
