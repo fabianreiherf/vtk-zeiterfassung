@@ -57,14 +57,14 @@ const findS = (q, name, role) => { const t = cookies(q)[name]; if (!t) return nu
 // Wer fragt an? Ansicht "terminal" gibt es nur am lokalen Eingang
 function whoIs(q, local, view, token) {
   if (q.fern) {                              // Handy über den Vermittler: jedes Gerät hat eine feste Rolle
-    const g = q.fern; if (view === "app" && g.role === "emp") return R.emp(S, g.emp)?.active ? { role: "emp", id: g.emp } : null;
+    const g = q.fern; if (view === "app" && g.role === "emp") return R.emp(S, g.emp)?.active ? { role: "emp", id: g.emp, app: true } : null;
     return view === "admin" && g.role === "admin" && g.bis > Date.now() ? { role: "admin" } : null;
   }
   if (view === "admin" && token) {         // Verwaltung am Terminal: persönliche Sitzung einer Person mit Admin-Recht, nur direkt am PC
     const t = local && term.get(token), e = t && t.adm && t.till > Date.now() && R.emp(S, t.id); if (!e?.active || !e.adm) return null; t.till = Date.now() + 10 * 60000; return { role: "admin", name: e.name };
   }
   if (view === "admin") return findS(q, "vtk_admin", "admin") ? { role: "admin" } : null;
-  if (view === "app") { const s = findS(q, "vtk_handy", "emp"), e = s && R.emp(S, s.id); return e?.active ? { role: "emp", id: e.id } : null; }
+  if (view === "app") { const s = findS(q, "vtk_handy", "emp"), e = s && R.emp(S, s.id); return e?.active ? { role: "emp", id: e.id, app: true } : null; }
   if (view === "terminal" && local) { const t = token && term.get(token); if (t && t.till > Date.now() && R.emp(S, t.id)?.active) { t.till = Date.now() + 10 * 60000; return { role: "emp", id: t.id }; } return { role: "terminal" }; }
   return null;
 }
@@ -74,6 +74,7 @@ function viewState(w) {
   if (w.role === "terminal") return { projects: [], entries: [], employees: S.employees.filter(e => e.active).map(names) };
   const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj)), vis = new Set(R.openFor(S, w.id).map(p => p.id)), ich = R.emp(S, w.id);
   return {
+    ...(w.app && (ich.darfTor || ich.darfTuer) && torOn() && { tor: { tor: !!ich.darfTor, tuer: !!ich.darfTuer, up: !!(tor.up && T), ...(tor.up && T && { door: T.door, gate: T.mv === 1 ? "opening" : T.mv === 2 ? "closing" : T.gate }), probe: probeOn() } }),
     entries: mine, employees: [{ ...names(ich), ...(ich.projs && { projs: ich.projs }), ...(ich.adm && { adm: true }) }],
     projects: S.projects.filter(p => vis.has(p.id) || used.has(p.id)).map(p => vis.has(p.id) ? { ...p, tasks: p.tasks.map(t => ({ ...t, st: R.taskState(S, p, t) })) } : { id: p.id, name: p.name, type: p.type, status: p.status, tasks: p.tasks.map(t => ({ id: t.id, name: t.name })), files: [], chat: [] }),
   };
@@ -116,13 +117,15 @@ for (const x of [echt, probe]) x.on("msg", o => {
   if (x !== tor) return;
   if (o.t === "st") {
     if (o.hs && o.hid !== hid) { hid = o.hid; const e = !fresh && personOf(o); ask = e ? { hid, emp: e.id, till: Date.now() + ASK } : null; }   // nach einem Verbindungsaufbau ist unklar, wie alt die Begrüßung ist
-    fresh = false; T = o; push({ bild: bild(), tor: torView() });
+    const w0 = T && [T.door, T.gate, T.mv].join(), w1 = [o.door, o.gate, o.mv].join(); fresh = false; T = o; if (w0 !== w1) ver++; push({ bild: bild(), tor: torView() });
   } else if (o.t === "ev") push({ ev: { k: String(o.k), title: String(o.title), text: String(o.text || "") } });
+  else if (o.t === "app") { appWait.get(o.id)?.(o); appWait.delete(o.id); }
   else if (o.t === "pin") { pinWait?.(o); pinWait = null; }
   else if (o.t === "p") { if (o.i === 0) plist = []; plist.push(o); }
   else if (o.t === "pe") { if (plist.length === o.c || !o.c) { if (!o.c) plist = []; torSync(); } }
   else if (o.t === "zq") tor.send({ op: "zr", id: o.id, ...torFrage(o.q || {}) });
 });
+const appWait = new Map(), appZeit = new Map();   // Tor und Tür aus der Handy-App: wartende Antworten, letzter Befehl je Person
 let lastList = null, lastNeu = false, listNeu = true;
 const torOffen = c => c.employees.some(e => e.torWeg);
 function torSync(l = plist, neu = listNeu) { lastList = l; lastNeu = neu; listNeu = false; const c = structuredClone(S); R.runOp(c, "torSync", { list: l, neu }, { role: "admin" }); if (JSON.stringify(c) !== JSON.stringify(S)) commit("torSync", { list: l, neu }, { role: "admin" }); }
@@ -208,6 +211,15 @@ async function handle(q, a, u, local) {
     return send(a, 400, { error: "Ungültige Anfrage" });
   }
   if (p === "terminal/abmelden" && local) { term.delete(q.headers["x-sitzung"]); return send(a, 200, {}); }
+  if (p === "handy/tor") {                 // Tor und Tür aus der App. Das Recht gibt der Admin je Person, die Blackbox prüft zusätzlich ihre eigenen Regeln
+    const e = w?.app && R.emp(S, w.id), act = String(b.act), was = { open: "Tor auf", close: "Tor zu", stop: "Tor gestoppt", door: "Tür entriegelt" }[act];
+    if (!e || !was || !(act === "door" ? e.darfTuer : e.darfTor)) return send(a, 200, { error: "Das ist dir nicht erlaubt." });
+    if (act !== "stop" && Date.now() - (appZeit.get(e.id) || 0) < 1500) return send(a, 200, { error: "Einen Moment bitte." }); appZeit.set(e.id, Date.now());
+    const id = rnd(6); if (!torOn() || !tor.send({ op: "app", id, act, n: e.name.slice(0, 27), ...(e.tor && { pid: e.tor }) })) return send(a, 200, { error: "Die Torsteuerung ist gerade nicht erreichbar." });
+    const r = await new Promise(ok => { appWait.set(id, ok); setTimeout(() => { appWait.delete(id); ok(null); }, 4000); });
+    if (r?.ok) { commit("torNote", { text: `${was} mit der App: ${e.name}` }, { role: "admin" }); push({ ev: { k: "info", title: `${was}: ${e.name} mit der App`, text: "" } }); }
+    return send(a, 200, !r ? { error: "Die Torsteuerung antwortet nicht. Bitte schau nach, ob sich etwas getan hat." } : r.ok ? {} : { error: String(r.msg || "Das geht gerade nicht.") });
+  }
   if (p === "handy/verbinden") {
     if (Date.now() - pairTry.t > 60000) pairTry = { t: Date.now(), n: 0 }; if (++pairTry.n > 30) return send(a, 200, lockMsg(60));
     const c = String(b.code || "").toUpperCase().replace(/[^A-Z0-9]/g, ""), x = pairs.get(c); if (!x || x.till < Date.now() || !R.emp(S, x.id)?.active) return send(a, 200, { error: "Dieser Code ist falsch oder abgelaufen." });

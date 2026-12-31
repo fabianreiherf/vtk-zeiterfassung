@@ -24,6 +24,10 @@ class Probe extends EventEmitter {
     if (o.op === "gate") { if (this.door !== "locked") this.ev("warn", "Erst die Tür verriegeln", "Dann lässt sich das Tor bedienen"); else this.move(o.dir === "open" ? 1 : 2); }
     else if (o.op === "door") { if (this.hs && this.authEnd > Date.now()) { this.door = "unlocked"; this.hs.dd = true; this.authEnd = 0; } else this.ev("err", "Keine Berechtigung"); }
     else if (o.op === "pin") { const ok = o.pin === MASTER; if (ok) this.door = "unlocked"; this.emit("msg", { t: "pin", ok, msg: ok ? "" : "Falscher Code" }); }
+    else if (o.op === "app") {
+      let msg = ""; if (o.act === "door") this.door = "unlocked"; else if (o.act === "stop") { this.mv = 0; this.gate = "between"; } else if (this.door !== "locked") msg = "Erst muss die Tür zum Lager verriegelt sein."; else this.move(o.act === "open" ? 1 : 2);
+      this.emit("msg", { t: "app", id: o.id, ok: !msg, msg });
+    }
     else if (o.op === "skip") this.sc = 0;
     this.st();
   }
