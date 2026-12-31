@@ -25,7 +25,7 @@ try {
   if (Test-Path $Ziel) { Rechte $Ziel }
   Get-NetFirewallRule -DisplayName 'VTK-Zeiterfassung' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory'); $auto = [Environment]::GetFolderPath('CommonStartup')
-  foreach ($p in "$desktop\VTK Verwaltung.lnk", "$desktop\VTK Terminal.lnk", "$auto\VTK Terminal.lnk", "$Ziel\programm", "$Ziel\programm-alt", "$Ziel\programm-neu", "$Ziel\programm-fehler", "$Ziel\node.exe", "$Ziel\starter.js") {
+  foreach ($p in "$desktop\VTK Verwaltung.lnk", "$desktop\VTK Terminal.lnk", "$auto\VTK Terminal.lnk", (Join-Path $env:ProgramFiles 'VTK-Terminal'), "$Ziel\programm", "$Ziel\programm-alt", "$Ziel\programm-neu", "$Ziel\programm-fehler", "$Ziel\node.exe", "$Ziel\starter.js") {
     if (Test-Path $p) { Remove-Item $p -Recurse -Force }
   }
   Write-Host "Entfernt. Die Daten liegen weiter in $Ziel\daten" -ForegroundColor Green

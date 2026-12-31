@@ -8,6 +8,7 @@ $Ziel    = 'C:\VTK-Zeiterfassung'
 $Quelle  = 'https://raw.githubusercontent.com/fabianreiherf/vtk-zeiterfassung/main/'
 $NodeUrl = 'https://nodejs.org/dist/latest-v24.x/'
 $Aufgabe = 'VTK-Zeiterfassung Server'
+$TermZiel = Join-Path $env:ProgramFiles 'VTK-Terminal'
 
 function Schritt($t) { Write-Host ''; Write-Host "== $t" -ForegroundColor Cyan }
 function Lade($url, $datei) {
@@ -61,6 +62,8 @@ try {
   $ich = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   if (-not $ich.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Bitte INSTALLIEREN.bat mit Rechtsklick "Als Administrator ausführen" starten.' }
   if (-not [Environment]::Is64BitOperatingSystem) { throw 'Es wird ein 64-Bit-Windows gebraucht.' }
+
+  if (-not (Test-Path (Join-Path $PSScriptRoot 'terminal-start.ps1'))) { throw 'Die Datei terminal-start.ps1 fehlt. Bitte die ZIP-Datei komplett entpacken.' }
 
   Write-Host 'VTK-Zeiterfassung wird eingerichtet.' -ForegroundColor Green
   $antwort = Read-Host 'Ist das der PC, der als Terminal im Lager hängt? (J/N, zum Ausprobieren N)'
@@ -133,10 +136,20 @@ try {
   if ($edge) {
     Link "$desktop\VTK Verwaltung.lnk" "--app=http://127.0.0.1:$portLokal/admin.html"
     Link "$desktop\VTK Terminal.lnk"   "--app=http://127.0.0.1:$portLokal/terminal.html"
-    if ($terminal) { Link $auto "--kiosk http://127.0.0.1:$portLokal/terminal.html --edge-kiosk-type=fullscreen --no-first-run" }
-    elseif (Test-Path $auto) { Remove-Item $auto }
+    if ($terminal) {
+      # Startet das Terminal beim Anmelden im Vollbild, wartet auf den Server und öffnet es nach einem Absturz neu.
+      # Liegt unter Programme, damit auch ein normales Windows-Konto es starten, aber nicht verändern kann.
+      New-Item -ItemType Directory -Path $TermZiel -Force | Out-Null
+      Copy-Item (Join-Path $PSScriptRoot 'terminal-start.ps1') "$TermZiel\terminal-start.ps1" -Force
+      foreach ($pfad in $auto, "$desktop\VTK Terminal.lnk") {
+        $l = $shell.CreateShortcut($pfad); $l.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$TermZiel\terminal-start.ps1"" -Port $portLokal"
+        $l.WindowStyle = 7; $l.IconLocation = "$edge,0"; $l.Save()
+      }
+    }
+    else { if (Test-Path $auto) { Remove-Item $auto }; if (Test-Path $TermZiel) { Remove-Item $TermZiel -Recurse -Force } }
   } else { Write-Host 'Microsoft Edge wurde nicht gefunden, es gibt keine Verknüpfungen.' -ForegroundColor Yellow }
-  if ($terminal) { & powercfg.exe /change standby-timeout-ac 0; & powercfg.exe /change hibernate-timeout-ac 0 }
+  if ($terminal) { & powercfg.exe /change standby-timeout-ac 0; & powercfg.exe /change hibernate-timeout-ac 0; & powercfg.exe /change monitor-timeout-ac 0 }
 
   Schritt 'Prüfen'
   $laeuft = $false
@@ -149,6 +162,7 @@ try {
   Write-Host 'Fertig. Der Server läuft und startet mit Windows.' -ForegroundColor Green
   Write-Host 'Als Nächstes öffnet sich die Verwaltung. Lege dort dein Admin-Passwort fest.'
   Write-Host "Adresse für Handys im selben WLAN: http://${ip}:$portNetz"
+  if ($terminal) { Write-Host 'Das Terminal öffnet sich ab jetzt nach jeder Windows-Anmeldung im Vollbild. Schließen mit Alt+F4.'; Write-Host 'Damit das auch nach einem Stromausfall allein klappt, fehlen noch zwei Einstellungen. Sie stehen in "Terminal-PC Anleitung.txt".' -ForegroundColor Yellow }
   Start-Process "http://127.0.0.1:$portLokal/admin.html"
 }
 catch {

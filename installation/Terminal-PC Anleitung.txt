@@ -1,0 +1,30 @@
+﻿VTK-Zeiterfassung: Damit das Terminal nach einem Stromausfall allein zurückkommt
+================================================================================
+
+1. INSTALLIEREN.bat starten und die Frage "Ist das der PC, der als Terminal
+   im Lager hängt?" mit J beantworten.
+   Danach öffnet sich das Terminal nach jeder Windows-Anmeldung im Vollbild.
+   Energiesparen und Bildschirm-Abschaltung sind im Netzbetrieb ausgeschaltet.
+
+2. PC soll nach einem Stromausfall von selbst angehen
+   Das ist eine Einstellung im BIOS des PCs (beim Einschalten meist Entf, F2
+   oder F10 drücken). Sie heißt je nach Hersteller zum Beispiel
+   "Restore on AC Power Loss", "AC Recovery" oder "After Power Loss".
+   Auf "Power On" oder "Always On" stellen und speichern.
+
+3. Windows soll sich von selbst anmelden
+   Am besten ein eigenes Windows-Konto für das Terminal benutzen, das KEIN
+   Administrator ist. Dann das Programm "Autologon" von Microsoft
+   (learn.microsoft.com, Sysinternals) laden, starten, Konto und Passwort
+   eintragen und auf "Enable" klicken.
+   Wichtig: Wer an den PC kommt, ist damit in diesem Konto angemeldet.
+   Deshalb keine Tastatur am Terminal hängen lassen und auf diesem PC keine
+   privaten Sachen speichern.
+
+4. Ausprobieren
+   Windows ganz herunterfahren, Stecker ziehen, 10 Sekunden warten, wieder
+   einstecken. Der PC muss starten, sich anmelden und das Terminal zeigen.
+
+Terminal schließen:       Tastatur anschließen und Alt+F4 drücken
+Terminal wieder öffnen:   "VTK Terminal" auf dem Desktop
+Kein Terminal mehr:       INSTALLIEREN.bat noch einmal starten, mit N antworten
