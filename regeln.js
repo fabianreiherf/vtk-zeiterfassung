@@ -1,5 +1,5 @@
 // VTK-Zeiterfassung: Daten-Regeln. Diese Datei läuft im Browser (Testversion) UND auf dem Server-PC.
-const VERSION = "0.14";
+const VERSION = "0.15";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const MIN = 60000;
 let clockOff = 0;                                              // Abweichung der Geräteuhr zur Server-Uhr
@@ -99,6 +99,12 @@ const ADMIN = {
   },
   projDel(s, a) { const P = proj(s, a.id); if (!P) return; if (of(s, null, P.id).length) return E("Auf dieses Projekt wurde schon gestempelt, es lässt sich nur abschließen."); s.projects = s.projects.filter(x => x !== P); note(s, `Projekt gelöscht: ${P.name}`); return { files: P.files.map(f => f.id) }; },
   projClose(s, a) { const P = proj(s, a.id); if (!P) return E("Dieses Projekt gibt es nicht mehr."); of(s, null, P.id).forEach(e => { if (e.end == null) { e.end = now(); e.reason = "out"; } }); P.status = "closed"; P.closedAt = nowMs(); },
+  projDel(s, a, w) {                                           // endgültig: Projekt mit allen Zeiten, Unterpunkten, Notizen und Dateien
+    const P = proj(s, a.id); if (!P) return E("Dieses Projekt gibt es nicht mehr."); if (a.sicher !== true) return E("Bitte das Löschen erst bestätigen.");
+    const l = of(s, null, P.id), files = P.files.map(f => f.id); s.entries = s.entries.filter(e => e.proj !== P.id); s.projects = s.projects.filter(p => p !== P);
+    s.employees.forEach(e => { if (e.projs) e.projs = e.projs.filter(i => i !== P.id); });
+    note(s, `Projekt gelöscht: ${P.name}, ${l.length} Zeiten, ${files.length} Dateien, durch ${w?.name || "Admin"}`); return { files };
+  },
   projOpen(s, a) { const P = proj(s, a.id); if (!P) return E("Dieses Projekt gibt es nicht mehr."); P.status = "open"; delete P.closedAt; },
   tasksSet(s, a) {
     const P = proj(s, a.p); if (!P) return E("Dieses Projekt gibt es nicht mehr.");
