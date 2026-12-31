@@ -6,7 +6,7 @@ const setMe = v => { me = v; try { v ? localStorage.setItem(MEKEY, v) : localSto
 const go = (t, c = null) => { tab = t; cur = c; pick.p = null; draft = ""; render(); scrollTo(0, 0); };
 render = () => {
   if (SERVER) { me = srv.me; if (!srv.s) {
-    if (!srv.need || $("#kp")) return;
+    if (!srv.need || $("#kp")) return; if (FERN) return FERN.weg();
     root.innerHTML = `<header class="bar">${logo}</header><main><h1>Handy verbinden</h1><p class="mut">Gib den Verbindungscode ein, den du vom Admin bekommst. Danach bleibt die App auf deinen Namen angemeldet.</p><form id="kp" class="stack"><label>Verbindungscode<input name="c" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><button class="btn pri">Verbinden</button></form></main>`; return; } }
   const s = store.get(), who = me && emp(s, me);
   if (!who || !who.active) {
@@ -30,7 +30,7 @@ root.addEventListener("submit", async e => { e.preventDefault(); const f = e.tar
 root.addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
   onNote(b, cur, me);
-  if (d.tab === "logout") { if (SERVER) { if (await ask("Handy abmelden?", "Zum Anmelden brauchst du danach einen neuen Verbindungscode vom Admin.", [["yes", "Abmelden", "st"]]) !== "yes") return; await api("abmelden", { a: 1 }); return srv.pull(true); } setMe(null); go("home"); } else if (d.tab) go(d.tab);
+  if (d.tab === "logout") { if (SERVER) { if (await ask("Handy abmelden?", FERN ? "Zum Anmelden brauchst du danach einen neuen Link vom Admin." : "Zum Anmelden brauchst du danach einen neuen Verbindungscode vom Admin.", [["yes", "Abmelden", "st"]]) !== "yes") return; await api("abmelden", { a: 1 }); return srv.pull(true); } setMe(null); go("home"); } else if (d.tab) go(d.tab);
   if (d.proj) go("proj", d.proj);
   if (d.do) { if (await stamp(d.do, me, b.closest("[data-p]")?.dataset.p || cur) && d.do === "start") go("home"); }
   if (d.file) showFile(proj(store.get(), cur).files.find(f => f.id === d.file), true);

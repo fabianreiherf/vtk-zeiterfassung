@@ -3,7 +3,7 @@
 //                 NETZ  (WLAN bzw. später Tunnel):   Handy-App und Verwaltung
 "use strict";
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const R = require("./regeln.js"), { Tor, cleanKey, okKey } = require("./tor.js"), { Probe } = require("./tor-probe.js");
+const R = require("./regeln.js"), { Tor, cleanKey, okKey } = require("./tor.js"), { Probe } = require("./tor-probe.js"), Funk = require("./funk.js"), { Readable, Writable } = require("node:stream");
 const PROG = __dirname, ROOT = process.env.VTK_ORDNER || path.dirname(PROG), DATA = path.join(ROOT, "daten"), FILES = path.join(DATA, "dateien"), BACK = path.join(DATA, "sicherung");
 for (const d of [DATA, FILES, BACK]) fs.mkdirSync(d, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (x) { if (x.code === "ENOENT") return d; throw x; } };
@@ -52,10 +52,14 @@ let pairTry = { t: 0, n: 0 };
 const cookies = q => Object.fromEntries((q.headers.cookie || "").split(/; */).map(c => { const i = c.indexOf("="); return [c.slice(0, i), c.slice(i + 1)]; }));
 const DAY = 864e5;
 function session(role, id) { const t = rnd(32); K.sessions = K.sessions.filter(x => x.until > Date.now()); K.sessions.push({ h: sha(t), role, id, until: Date.now() + (role === "admin" ? 30 : 400) * DAY }); saveK(); return t; }
-function setCookie(q, a, name, val, days) { a.setHeader("Set-Cookie", `${name}=${val}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${days * 86400}${q.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`); }
+function setCookie(q, a, name, val, days) { if (q.fern) return; a.setHeader("Set-Cookie", `${name}=${val}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${days * 86400}${q.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`); }
 const findS = (q, name, role) => { const t = cookies(q)[name]; if (!t) return null; const h = sha(t); return K.sessions.find(x => x.h === h && x.role === role && x.until > Date.now()) || null; };
 // Wer fragt an? Ansicht "terminal" gibt es nur am lokalen Eingang
 function whoIs(q, local, view, token) {
+  if (q.fern) {                              // Handy über den Vermittler: jedes Gerät hat eine feste Rolle
+    const g = q.fern; if (view === "app" && g.role === "emp") return R.emp(S, g.emp)?.active ? { role: "emp", id: g.emp } : null;
+    return view === "admin" && g.role === "admin" && g.bis > Date.now() ? { role: "admin" } : null;
+  }
   if (view === "admin" && token) {         // Verwaltung am Terminal: persönliche Sitzung einer Person mit Admin-Recht, nur direkt am PC
     const t = local && term.get(token), e = t && t.adm && t.till > Date.now() && R.emp(S, t.id); if (!e?.active || !e.adm) return null; t.till = Date.now() + 10 * 60000; return { role: "admin", name: e.name };
   }
@@ -66,7 +70,7 @@ function whoIs(q, local, view, token) {
 }
 // Jeder bekommt nur, was er sehen darf
 function viewState(w) {
-  if (w.role === "admin") return { tpl: S.tpl, projects: S.projects, entries: S.entries, torNeu: S.torNeu || [], employees: S.employees.map(e => ({ ...e, pin: !!K.pins[e.id], phones: K.sessions.filter(x => x.role === "emp" && x.id === e.id && x.until > Date.now()).length })) };
+  if (w.role === "admin") return { tpl: S.tpl, projects: S.projects, entries: S.entries, torNeu: S.torNeu || [], employees: S.employees.map(e => ({ ...e, pin: !!K.pins[e.id], phones: K.sessions.filter(x => x.role === "emp" && x.id === e.id && x.until > Date.now()).length + (K.handys || []).filter(g => g.emp === e.id).length })) };
   if (w.role === "terminal") return { projects: [], entries: [], employees: S.employees.filter(e => e.active).map(names) };
   const mine = R.of(S, w.id), used = new Set(mine.map(e => e.proj)), vis = new Set(R.openFor(S, w.id).map(p => p.id)), ich = R.emp(S, w.id);
   return {
@@ -143,14 +147,14 @@ function commit(name, args, who) {             // Aktion auf einer Kopie ausfüh
   const c = structuredClone(S), r = R.runOp(c, name, args, who); if (r.error) return r;
   writeSafe(F_STATE, c); S = c; ver++; backup(); if (name !== "torSync" && lastList && tor.up && torOffen(c)) setImmediate(torSync, lastList, lastNeu); (r.files || []).forEach(f => /^\w+$/.test(f) && fs.rm(path.join(FILES, f), { force: true }, () => {})); return r;
 }
-const dropPhones = id => { K.sessions = K.sessions.filter(x => !(x.role === "emp" && x.id === id)); for (const [t, x] of term) if (x.id === id) term.delete(t); };
+const dropPhones = id => { if (K.handys) K.handys = K.handys.filter(g => g.emp !== id); K.sessions = K.sessions.filter(x => !(x.role === "emp" && x.id === id)); for (const [t, x] of term) if (x.id === id) term.delete(t); };
 async function handle(q, a, u, local) {
   const p = u.pathname.slice(5), view = q.headers["x-ansicht"] || u.searchParams.get("ansicht"), w = whoIs(q, local, view, q.headers["x-sitzung"] || u.searchParams.get("t")), adm = w?.role === "admin";
   if (q.method === "GET") {
     if (p === "stand") {
       if (!w) return send(a, 401, { error: view === "terminal" ? "Das Terminal läuft nur direkt am Server-PC." : "Bitte anmelden.", einrichten: !K.admin, lokal: local });
       const v = [START, ver, w.role, w.id || ""].join("-"); if (u.searchParams.get("v") === v) return send(a, 200, { gleich: true });
-      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, bild: bild(), tor: { on: torOn(), probe: probeOn(), up: tor.up, why: tor.why } } : {} });
+      return send(a, 200, { v, now: Date.now(), me: w.id || null, s: viewState(w), info: adm ? { version: R.VERSION, neu, sicherung: lastBackup && lastBackup.split("-").reverse().join("."), lokal: local, bild: bild(), tor: { on: torOn(), probe: probeOn(), up: tor.up, why: tor.why }, fern: { on: !!K.fern, up: !!fern?.up, why: fern?.why || "", b: K.fern?.b || "", verw: (K.handys || []).filter(g => g.role === "admin").length, hier: !!q.fern } } : {} });
     }
     if (p === "strom" && local) {            // laufende Meldungen der Torsteuerung an das Terminal
       a.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); a.write(`data: ${JSON.stringify({ bild: bild(), tor: torView() })}\n\n`); streams.add(a); echt.hi(); const t = setInterval(() => a.write(": da\n\n"), 15000); q.on("close", () => { clearInterval(t); streams.delete(a); echt.hi(); }); return;
@@ -209,18 +213,20 @@ async function handle(q, a, u, local) {
     const c = String(b.code || "").toUpperCase().replace(/[^A-Z0-9]/g, ""), x = pairs.get(c); if (!x || x.till < Date.now() || !R.emp(S, x.id)?.active) return send(a, 200, { error: "Dieser Code ist falsch oder abgelaufen." });
     pairs.delete(c); setCookie(q, a, "vtk_handy", session("emp", x.id), 400); ver++; return send(a, 200, {});
   }
+  if (p === "abmelden" && q.fern) { if (q.fern.role === "admin") q.fern.bis = 0; else K.handys = K.handys.filter(g => g !== q.fern); saveK(); ver++; return send(a, 200, {}); }
   if (p === "abmelden") { const nm = view === "app" ? "vtk_handy" : "vtk_admin", s = findS(q, nm, view === "app" ? "emp" : "admin"); if (s) { K.sessions = K.sessions.filter(x => x !== s); saveK(); ver++; } setCookie(q, a, nm, "", 0); return send(a, 200, {}); }
   if (p === "admin/einrichten") {
     if (K.admin || !local) return send(a, 403, { error: "Das geht nur bei der ersten Einrichtung direkt am Server-PC." }); if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." });
     K.admin = hashPw(String(b.pw)); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {});
   }
   if (p === "admin/anmelden") {
-    const k = local ? "admin-lokal" : "admin-netz", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.pw || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das Passwort stimmt nicht." }); }
-    fails.delete(k); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {});
+    if (q.fern && q.fern.role !== "admin") return send(a, 403, { error: "Nicht erlaubt" }); const k = local ? "admin-lokal" : "admin-netz", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.pw || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das Passwort stimmt nicht." }); }
+    fails.delete(k); if (q.fern) { q.fern.bis = Date.now() + 30 * DAY; saveK(); return send(a, 200, {}); }
+    setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {});
   }
   if (p.startsWith("admin/")) {
     if (!adm) return send(a, 401, { error: "Bitte anmelden." });
-    if (p === "admin/passwort") { const k = "admin-pw", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.old || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das bisherige Passwort stimmt nicht." }); } if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." }); fails.delete(k); K.admin = hashPw(String(b.pw)); K.sessions = K.sessions.filter(x => x.role !== "admin"); setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {}); }
+    if (p === "admin/passwort") { const k = "admin-pw", l = lockedFor(k); if (l) return send(a, 200, lockMsg(l)); if (!okPw(String(b.old || ""), K.admin)) { failed(k); return send(a, 200, { error: "Das bisherige Passwort stimmt nicht." }); } if (String(b.pw || "").length < 10) return send(a, 200, { error: "Das Passwort braucht mindestens 10 Zeichen." }); fails.delete(k); K.admin = hashPw(String(b.pw)); K.sessions = K.sessions.filter(x => x.role !== "admin"); (K.handys || []).forEach(g => { if (g.role === "admin" && g !== q.fern) g.bis = 0; }); if (q.fern) saveK(); else setCookie(q, a, "vtk_admin", session("admin"), 30); return send(a, 200, {}); }
     if (p === "admin/bild") { if (!["a", "b", "c"].includes(b.bild)) return send(a, 400, { error: "Ungültige Anfrage" }); K.bild = b.bild; saveK(); ver++; push({ bild: bild(), tor: torView() }); return send(a, 200, {}); }
     if (p === "admin/tor") {
       if (b.probe) { if (K.tor?.key) return send(a, 200, { error: "Es ist schon eine echte Torsteuerung verbunden." }); K.tor = { probe: true }; saveK(); torStart(); return send(a, 200, {}); }
@@ -228,6 +234,22 @@ async function handle(q, a, u, local) {
       const k = cleanKey(b.key); if (!okKey(k)) return send(a, 200, { error: "Der Schlüssel hat 20 Zeichen. Bitte genau aus der Torcode-App übernehmen." });
       K.tor = { key: k, host: "" }; saveK(); torStart(); return send(a, 200, {});
     }
+    if (p === "admin/fern") {              // Zugang von überall einrichten oder entfernen
+      if (q.fern) return send(a, 200, { error: "Das geht nur im Firmennetz oder direkt am PC." });
+      if (b.aus) { delete K.fern; K.handys = []; saveK(); fernStart(); return send(a, 200, {}); }
+      const h = String(b.b || "").trim().toLowerCase().replace(/^\w+:\/\//, "").replace(/[:/].*$/, ""), pw = String(b.w || "") || (K.fern?.b === h ? K.fern.w : "");
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h)) return send(a, 200, { error: "Die Adresse sieht nicht richtig aus. Sie endet zum Beispiel auf .emqxsl.com" });
+      const pt = Number(b.p) || 8084; if (pt < 1 || pt > 65535) return send(a, 200, { error: "Der Port stimmt nicht." }); if (!b.u || !pw) return send(a, 200, { error: "Bitte Benutzer und Passwort eintragen." });
+      if (K.fern && K.fern.b !== h) K.handys = [];   // anderer Vermittler: alte Handys kämen nicht mehr an
+      K.fern = { b: h, p: pt, u: String(b.u).trim(), w: pw, r: K.fern?.r || crypto.randomBytes(12).toString("hex") }; saveK(); fernStart(); return send(a, 200, {});
+    }
+    if (p === "admin/fern-handy") {        // Link für ein neues Handy, 30 Minuten gültig, nur einmal
+      if (!K.fern) return send(a, 200, { error: "Der Zugang von überall ist noch nicht eingerichtet." }); const e = b.emp && R.emp(S, String(b.emp)); if (b.emp && !e?.active) return send(a, 200, { error: "Dieser Mitarbeiter ist nicht freigeschaltet." });
+      for (const [c, x] of fernPairs) if (x.emp === (e ? e.id : null) || x.till < Date.now()) fernPairs.delete(c);
+      const id = rnd(8), key = rnd(32); fernPairs.set(id, { key, emp: e ? e.id : null, till: Date.now() + 30 * 60000 }); const { b: h, p: pt, u: us, w: pw, r: rm } = K.fern;
+      return send(a, 200, { link: `${SEITE}${e ? "" : "verwaltung.html"}#${Buffer.from(JSON.stringify([h, pt, us, pw, rm, id, key])).toString("base64url")}` });
+    }
+    if (p === "admin/fern-weg") { K.handys = (K.handys || []).filter(g => g.role !== "admin" || g === q.fern); saveK(); ver++; return send(a, 200, {}); }
     if (p === "admin/koppeln") { const e = R.emp(S, String(b.emp)); if (!e?.active) return send(a, 200, { error: "Dieser Mitarbeiter ist nicht freigeschaltet." }); for (const [c, x] of pairs) if (x.id === e.id || x.till < Date.now()) pairs.delete(c); const c = Array.from(crypto.randomBytes(8), x => ABC[x % 32]).join(""); pairs.set(c, { id: e.id, till: Date.now() + 30 * 60000 }); return send(a, 200, { code: c.slice(0, 4) + "-" + c.slice(4) }); }
     if (p === "admin/entkoppeln") { dropPhones(String(b.emp)); saveK(); ver++; return send(a, 200, {}); }
     if (p === "admin/update-suchen") { try { await checkUpdate(); return send(a, 200, { neu }); } catch (x) { return send(a, 200, { error: "GitHub ist gerade nicht erreichbar." }); } }
@@ -239,7 +261,30 @@ async function handle(q, a, u, local) {
   }
   send(a, 404, { error: "Unbekannt" });
 }
-const STATIC = { "app.html": 1, "admin.html": 1, "terminal.html": 2, "core.js": 1, "regeln.js": 1, "app.js": 1, "admin.js": 1, "terminal.js": 2, "style.css": 1, "logo.png": 1, "logo.svg": 1, "icon-192.png": 1, "icon-512.png": 1, "app.webmanifest": 1, "admin.webmanifest": 1, "terminal.webmanifest": 2 };   // 2 = nur lokal
+// ---------- Zugang von überall: Handys über einen Vermittler (MQTT), Ende zu Ende verschlüsselt (funk.js) ----------
+const SEITE = process.env.VTK_SEITE || "https://fabianreiherf.github.io/vtk-zeiterfassung/handy/"; let fern = null; const fernPairs = new Map();
+const handy = id => (K.handys || []).find(g => g.id === id);
+function fernStart() {
+  fern?.end(); fern = null; ver++; if (!K.fern) return;
+  fern = new Funk.FunkServer({ ...K.fern, url: process.env.VTK_FUNK_URL }, {
+    key: id => { const g = handy(id) || fernPairs.get(id); return g && !(g.till < Date.now()) ? Funk.un64(g.key) : null; },
+    info: () => ({ v: R.VERSION }), why: () => { ver++; }, frage: fernFrage });
+}
+async function fernFrage(dev, o, data) {
+  const pr = fernPairs.get(dev);
+  if (pr) {                                  // Handy koppeln: es bekommt einen eigenen, dauerhaften Schlüssel. Geht die Antwort verloren, darf es noch einmal fragen
+    if (o.m !== "KOPPELN" || (pr.emp && !R.emp(S, pr.emp)?.active)) return { o: { s: 403, j: { error: "Nicht erlaubt" } } };
+    K.handys = (K.handys || []).filter(g => g.id !== pr.neu); const g = { id: rnd(8), key: rnd(32), role: pr.emp ? "emp" : "admin", emp: pr.emp, bis: 0, at: Date.now() }; K.handys.push(g); pr.neu = g.id; saveK(); ver++; return { o: { s: 200, j: { id: g.id, key: g.key } } };
+  }
+  const g = handy(dev); if (!g) return { o: { s: 401, j: { error: "Nicht verbunden" } } }; for (const [c, x] of fernPairs) if (x.neu === g.id) fernPairs.delete(c);   // der neue Schlüssel funktioniert: Link ist verbraucht
+  const q = Readable.from(data.length ? [Buffer.from(data)] : []); q.method = o.m === "POST" ? "POST" : "GET"; q.url = "/api/" + String(o.p); q.headers = { "x-ansicht": g.role === "admin" ? "admin" : "app", "x-vtk": "1" }; q.fern = g;
+  const teile = []; let st = 200, hd = {}; const a = new Writable({ write(c, _, ok) { teile.push(c); ok(); } }); a.setHeader = () => {}; a.headersSent = false; a.writeHead = (s, h) => { st = s; hd = h || {}; a.headersSent = true; };
+  const fertig = new Promise((ok, no) => { a.on("finish", ok); a.on("close", ok); a.on("error", no); });
+  try { await handle(q, a, new URL(q.url, "http://x"), false); }
+  catch (x) { if (!x.http) console.error(new Date().toISOString(), "Handy", q.url.split("?")[0], x.message); if (!a.headersSent) send(a, x.http || 500, { error: x.http ? x.message : "Auf dem Server ist ein Fehler aufgetreten. Es wurde nichts gespeichert." }); else a.destroy(); }
+  await fertig; const b = Buffer.concat(teile); return /json/.test(hd["Content-Type"] || "") ? { o: { s: st, j: JSON.parse(b) } } : { o: { s: st, t: hd["Content-Type"] }, data: b };
+}
+const STATIC = { "app.html": 1, "admin.html": 1, "terminal.html": 2, "core.js": 1, "regeln.js": 1, "app.js": 1, "admin.js": 1, "terminal.js": 2, "style.css": 1, "logo.png": 1, "logo.svg": 1, "qr.js": 1, "icon-192.png": 1, "icon-512.png": 1, "app.webmanifest": 1, "admin.webmanifest": 1, "terminal.webmanifest": 2 };   // 2 = nur lokal
 const TYPE = { ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 const listener = local => async (q, a) => {
   try {
@@ -258,6 +303,7 @@ const listener = local => async (q, a) => {
 };
 const list = [[true, CFG.portLokal, "127.0.0.1"]]; if (CFG.netz) list.push([false, CFG.portNetz, "0.0.0.0"]);
 if (torOn()) torStart();
+fernStart();
 let open = 0;
 for (const [local, port, h] of list) http.createServer(listener(local)).on("error", x => { console.error(`Port ${port}: ${x.message}`); process.exit(1); }).listen(port, h, () => {
   console.log(`${local ? "Terminal und Verwaltung (dieser PC)" : "App und Verwaltung (Netzwerk)"}: http://${local ? "localhost" : "<Adresse dieses PCs>"}:${port}`);

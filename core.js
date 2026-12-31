@@ -54,8 +54,13 @@ const demo = {
   reset() { try { localStorage.removeItem(KEY); } catch (x) {} mem = null; try { indexedDB.deleteDatabase("vtk-zeit-dateien"); } catch (x) {} },
 };
 // Server: get() liefert den zuletzt geholten Stand, jede Aktion läuft über den Server-PC
+const FERN = globalThis.VTK_FERN || null;                       // Handy über den Vermittler (handy/start.js), sonst direkt beim Server
 let tok = null, ptr = 0;                                       // tok: Anmeldung am Terminal
 async function api(path, body, raw) {
+  if (FERN) {
+    try { const r = await FERN.frage({ m: body ? "POST" : "GET", p: path }, body ? raw ? new Uint8Array(await body.arrayBuffer()) : new TextEncoder().encode(JSON.stringify(body)) : null); offline(false); return { ...(r.o.j || { error: "Der Server hat nicht richtig geantwortet." }), http: r.o.s }; }
+    catch { offline(true); return { error: "Der PC ist gerade nicht erreichbar. Bitte prüfe gleich, ob es gespeichert wurde.", http: 0 }; }
+  }
   const h = { "X-VTK": "1", "X-Ansicht": VIEW }; if (tok) h["X-Sitzung"] = tok; if (body && !raw) h["Content-Type"] = "application/json";
   try {
     const r = await fetch("/api/" + path, { method: body ? "POST" : "GET", headers: h, body: body ? raw ? body : JSON.stringify(body) : undefined, cache: "no-store", credentials: "same-origin" });
@@ -81,7 +86,7 @@ const store = SERVER ? srv : demo;
 addEventListener("pointerdown", () => ptr = Date.now(), true); addEventListener("pointerup", () => setTimeout(() => ptr = 0, 0), true);
 function boot() {
   if (!SERVER) return render();
-  srv.pull(true); setInterval(() => document.hidden || srv.pull(), VIEW === "app" ? 10000 : 4000);
+  srv.pull(true); setInterval(() => document.hidden || srv.pull(), FERN ? 15000 : VIEW === "app" ? 10000 : 4000);
   document.addEventListener("visibilitychange", () => document.hidden || srv.pull());
 }
 let whoami = () => ({ role: "admin" });                        // jede Ansicht setzt hier, wer gerade handelt (nur Testversion)
@@ -91,7 +96,9 @@ const blobs = {
   async run(mode, fn) { const db = await blobs.db(); try { return await new Promise((ok, no) => { const t = db.transaction("f", mode), q = fn(t.objectStore("f")); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error); }); } finally { db.close(); } },
   put(id, b) { return blobs.run("readwrite", s => s.put(b, id)); },
   del(id) { return blobs.run("readwrite", s => s.delete(id)).catch(() => {}); },
-  async url(f) { if (SERVER) return `/api/datei/${f.id}?ansicht=${VIEW}${tok ? "&t=" + tok : ""}`; if (f.url) return f.url; if (blobs.mem.has(f.id)) return blobs.mem.get(f.id); const b = await blobs.run("readonly", s => s.get(f.id)); if (!b) throw new Error("fehlt"); const u = URL.createObjectURL(b); blobs.mem.set(f.id, u); return u; },
+  async url(f) {
+    if (FERN) { if (blobs.mem.has(f.id)) return blobs.mem.get(f.id); toast("Datei wird geladen …"); const r = await FERN.frage({ m: "GET", p: "datei/" + f.id }); if (r.o.s !== 200) throw new Error("fehlt"); const u = URL.createObjectURL(new Blob([r.data], { type: r.o.t })); blobs.mem.set(f.id, u); return u; }
+    if (SERVER) return `/api/datei/${f.id}?ansicht=${VIEW}${tok ? "&t=" + tok : ""}`; if (f.url) return f.url; if (blobs.mem.has(f.id)) return blobs.mem.get(f.id); const b = await blobs.run("readonly", s => s.get(f.id)); if (!b) throw new Error("fehlt"); const u = URL.createObjectURL(b); blobs.mem.set(f.id, u); return u; },
 };
 
 // Stand eines ganzen Projekts für den Punkt in der Verwaltung
@@ -168,7 +175,7 @@ async function begin(e, p) {
   return say(await store.op("start", { p, prev: how, tasks, done }), "Eingestempelt um " + hm(now()) + " Uhr");
 }
 async function showFile(f, canPrint) {
-  let u; try { u = await blobs.url(f); } catch (x) { return toast("Die Datei ist auf diesem Gerät nicht mehr vorhanden.", true); }
+  let u; try { u = await blobs.url(f); } catch (x) { return toast(FERN ? "Die Datei konnte gerade nicht geladen werden." : "Die Datei ist auf diesem Gerät nicht mehr vorhanden.", true); }
   const img = /^image\//.test(f.mime), pdf = f.mime === "application/pdf";
   dialog(`<div class="fhead"><h2>${esc(f.name)}</h2><div class="btns">${canPrint && (img || pdf) ? '<button type="button" class="btn pri" id="prt">Drucken</button>' : ""}<a class="btn" href="${esc(u)}" target="_blank" rel="noopener" ${img || pdf ? "" : `download="${esc(f.name)}"`}>${img || pdf ? "Im neuen Fenster" : "Herunterladen"}</a><button class="btn" value="no">Schließen</button></div></div>
     ${img ? `<img class="fview" src="${esc(u)}" alt="${esc(f.name)}">` : pdf ? `<iframe class="fview" src="${esc(u)}" title="${esc(f.name)}"></iframe>` : "<p>Für diesen Dateityp gibt es keine Vorschau.</p>"}`,
@@ -182,7 +189,7 @@ function printFile(u, img, frame) {
     im.onload = () => { i.contentWindow.print(); setTimeout(() => i.remove(), 60000); }; im.src = new URL(u, location.href).href; doc.body.append(im);
   } catch (x) { toast("Bitte über „Im neuen Fenster“ drucken.", true); }
 }
-const logo = '<img class="logo" src="logo.png" alt="VTK Veranstaltungstechnik Koch">';
+const logo = `<img class="logo" src="${FERN ? FERN.basis : ""}logo.png" alt="VTK Veranstaltungstechnik Koch">`;
 const files = (p, label) => p.files.length ? p.files.map(f => `<button class="card row file" data-file="${f.id}"><span class="f">${esc(f.name)}</span><span class="lnk">${label}</span></button>`).join("") : '<p class="mut">Keine Dateien vorhanden.</p>';
 const tag = st => st === "run" ? '<span class="tag ok">Läuft</span>' : st === "pause" ? '<span class="tag wa">Pausiert</span>' : "";
 const stampBtns = st => st === "run" ? '<button class="btn pa" data-do="pause">Pausieren</button><button class="btn st" data-do="out">Ausstempeln</button>' : st === "pause" ? '<button class="btn go" data-do="start">Fortsetzen</button><button class="btn" data-do="out">Ausstempeln</button>' : '<button class="btn go" data-do="start">Einstempeln</button>';
