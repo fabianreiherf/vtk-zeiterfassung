@@ -1,7 +1,7 @@
 // VTK-Zeiterfassung: gemeinsame Daten und Hilfen.
 // TESTVERSION: Die Daten liegen nur im Browser dieses Geräts (localStorage, Dateien in IndexedDB).
 // Später ersetzt der Server auf dem Terminal-PC den Block "Speicher"; die Ansichten bleiben gleich.
-const VERSION = "0.3";
+const VERSION = "0.4";
 const STANDARD = ["Kommissionieren", "Laden", "Lieferung", "Montage Aufbau", "Montage Abbau", "Durchführung", "Rücklieferung", "Ausladen"];
 const KEY = "vtk-zeit-demo-1";
 const MIN = 60000;

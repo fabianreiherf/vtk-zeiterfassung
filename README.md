@@ -2,12 +2,12 @@
 
 Zeiterfassung auf Projekte und Arbeiten für Veranstaltungstechnik Koch.
 
-**Stand: Testversion 0.3.** Alle Daten sind Beispiele und liegen nur im Browser des jeweiligen Geräts.
+**Stand: Testversion 0.4.** Alle Daten sind Beispiele und liegen nur im Browser des jeweiligen Geräts.
 Echte Namen, Zeiten, Codes und Dateien gehören nie in dieses öffentliche Repository.
 
 | Seite | Zweck |
 |---|---|
-| `terminal.html` | Touchscreen im Lager: Chip oder Name und Code, stempeln, Dateien |
+| `terminal.html` | Touchscreen im Lager: Torsteuerung (nur nachgestellt), Anmeldung mit Chip oder Code, stempeln, Dateien |
 | `app.html` | App für Mitarbeiter |
 | `admin.html` | Verwaltung: Projekte, Mitarbeiter, Korrekturen, Auswertung |
 
